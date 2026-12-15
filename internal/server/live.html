@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vantage, live</title>
+<meta name="description" content="Live traffic numbers from the Vantage reverse proxy: sketch estimates next to exact counts.">
+<style>
+  :root {
+    --bg: #0d0f12; --panel: #15181d; --line: #262b33; --text: #e6e8eb; --dim: #8b929c;
+    --accent: #7cc4a8; --warn: #e0b064; --bad: #e07a6c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim);
+    margin: 0 0 10px; font-weight: 600; }
+  p { margin: 0 0 10px; color: var(--dim); }
+  a { color: var(--accent); }
+  .status { font-family: var(--mono); font-size: 12px; color: var(--dim); margin-bottom: 18px; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    margin-right: 6px; vertical-align: 1px; }
+  .dot.stale { background: var(--bad); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px; margin-bottom: 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  @media (min-width: 560px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
+  .tile .v { font-family: var(--mono); font-size: 22px; font-variant-numeric: tabular-nums; }
+  .tile .k { font-size: 12px; color: var(--dim); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  th:first-child, td:first-child { text-align: left; }
+  td.path { font-family: var(--mono); font-size: 13px; max-width: 0; width: 55%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.num { font-family: var(--mono); }
+  .err { font-family: var(--mono); }
+  .err.ok { color: var(--accent); } .err.mid { color: var(--warn); } .err.hi { color: var(--bad); }
+  .bars { margin-top: 10px; }
+  .bar { display: grid; grid-template-columns: 120px 1fr; gap: 8px; align-items: center; margin: 6px 0;
+    font-size: 13px; }
+  .bar .track { background: #0f1216; border: 1px solid var(--line); border-radius: 4px; height: 18px;
+    position: relative; overflow: hidden; }
+  .bar .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); opacity: .75; }
+  .bar .fill.exact { background: var(--warn); }
+  .bar .lbl { position: absolute; right: 6px; top: 0; font-family: var(--mono); font-size: 12px; line-height: 18px; }
+  button { font: inherit; font-weight: 600; color: #0d0f12; background: var(--accent); border: 0;
+    border-radius: 8px; padding: 12px 16px; width: 100%; min-height: 44px; cursor: pointer; }
+  button:disabled { background: #3a4048; color: var(--dim); cursor: default; }
+  @media (min-width: 560px) { button { width: auto; } }
+  .note { font-size: 12px; color: var(--dim); margin-top: 8px; }
+  svg { display: block; width: 100%; height: 60px; margin-top: 10px; }
+  footer { font-size: 13px; color: var(--dim); margin-top: 20px; }
+  .empty { color: var(--dim); font-size: 14px; padding: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vantage, live</h1>
+  <p>This page is served by Vantage, the reverse proxy in front of <span id="site">my site</span>.
+    Every request to the site passes through it, and these numbers are counted from that traffic
+    since the process last started. Only totals are shown: no IPs, no user agents.</p>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></div>
+
+  <section>
+    <h2>Real traffic</h2>
+    <div class="tiles">
+      <div class="tile"><div class="v" id="t-req">–</div><div class="k">requests</div></div>
+      <div class="tile"><div class="v" id="t-pv">–</div><div class="k">page views (people)</div></div>
+      <div class="tile"><div class="v" id="t-bot">–</div><div class="k">bot requests</div></div>
+      <div class="tile"><div class="v" id="t-scan">–</div><div class="k">scanner probes</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Unique visitors: sketch vs exact</h2>
+    <p>The sketch is a 16 KB HyperLogLog. The exact count keeps every IP in a map, run side by side on the same requests.</p>
+    <table>
+      <thead><tr><th></th><th>sketch</th><th>exact</th><th>error</th></tr></thead>
+      <tbody>
+        <tr><td>all clients</td><td class="num" id="v-s">–</td><td class="num" id="v-e">–</td><td class="err" id="v-err">–</td></tr>
+        <tr><td>people</td><td class="num" id="h-s">–</td><td class="num" id="h-e">–</td><td class="err" id="h-err">–</td></tr>
+      </tbody>
+    </table>
+    <p class="note">At small counts HyperLogLog switches to linear counting, which is close but not exact: expect a few visitors either way. At scale its standard error is 0.81%; the sandbox below shows that.</p>
+  </section>
+
+  <section>
+    <h2>Top pages</h2>
+    <table>
+      <thead><tr><th>page</th><th>sketch</th><th>exact</th></tr></thead>
+      <tbody id="pages"></tbody>
+    </table>
+    <p class="note">Only pages that loaded (2xx) and paths up to 60 characters. Count-Min can only overcount, never undercount.</p>
+  </section>
+
+  <section>
+    <h2>Memory</h2>
+    <div class="bars">
+      <div class="bar"><span>all sketches</span><div class="track"><div class="fill" id="m-s"></div><span class="lbl" id="m-s-l">–</span></div></div>
+      <div class="bar"><span>exact maps</span><div class="track"><div class="fill exact" id="m-e"></div><span class="lbl" id="m-e-l">–</span></div></div>
+    </div>
+    <p class="note" id="m-note"></p>
+  </section>
+
+  <section>
+    <h2>Try it: send simulated traffic</h2>
+    <p>Each press adds 2,000 simulated requests to a separate sandbox, with its own sketches.
+      It never touches the real numbers above and never sends anything to the site.
+      It keeps up to 100,000 simulated visitors, then starts over.</p>
+    <button id="burst">Send 2,000 requests</button>
+    <div class="note" id="b-note">One press every 5 seconds per person; 20 a minute in total.</div>
+    <table style="margin-top:12px">
+      <thead><tr><th></th><th>sketch</th><th>exact</th><th>error</th></tr></thead>
+      <tbody>
+        <tr><td>visitors</td><td class="num" id="s-s">–</td><td class="num" id="s-e">–</td><td class="err" id="s-err">–</td></tr>
+        <tr><td>visitor memory</td><td class="num" id="s-mb">–</td><td class="num" id="s-me">–</td><td></td></tr>
+      </tbody>
+    </table>
+    <svg id="spark" viewBox="0 0 300 60" preserveAspectRatio="none" aria-label="sandbox error after each burst"></svg>
+    <p class="note">Error after each burst you watched. The dashed lines are ±0.81%, one standard error.
+      Visitor memory is the 16 KB HyperLogLog against an exact set of 4-byte visitor IDs; the exact set passes it at about 1,200 visitors.</p>
+  </section>
+
+  <footer>
+    <p>The extra network hop through the proxy costs time too; measured numbers are in
+      <a href="https://github.com/Leo-Zh9/Vantage/blob/main/RESULTS.md">RESULTS.md</a>.
+      Source: <a href="https://github.com/Leo-Zh9/Vantage">github.com/Leo-Zh9/Vantage</a>.</p>
+  </footer>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString("en-US"));
+const kb = (b) => (b == null ? "–" : b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB");
+function setErr(el, pct) {
+  if (pct == null) { el.textContent = "–"; el.className = "err"; return; }
+  const a = Math.abs(pct);
+  el.textContent = (pct > 0 ? "+" : "") + pct.toFixed(2) + "%";
+  el.className = "err " + (a <= 1 ? "ok" : a <= 3 ? "mid" : "hi");
+}
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return (d ? d + "d " : "") + (d || h ? h + "h " : "") + m + "m";
+}
+const history = [];
+let lastSandboxReqs = -1;
+function drawSpark() {
+  const svg = $("spark"); const w = 300, h = 60;
+  const lim = Math.max(2, ...history.map((e) => Math.abs(e)));
+  const y = (v) => h / 2 - (v / lim) * (h / 2 - 4);
+  let s = `<line x1="0" x2="${w}" y1="${y(0)}" y2="${y(0)}" stroke="#262b33"/>` +
+    `<line x1="0" x2="${w}" y1="${y(0.81)}" y2="${y(0.81)}" stroke="#3a4048" stroke-dasharray="4 4"/>` +
+    `<line x1="0" x2="${w}" y1="${y(-0.81)}" y2="${y(-0.81)}" stroke="#3a4048" stroke-dasharray="4 4"/>`;
+  if (history.length > 1) {
+    const step = w / (history.length - 1);
+    s += `<polyline fill="none" stroke="#7cc4a8" stroke-width="2" points="${history.map((v, i) => (i * step).toFixed(1) + "," + y(v).toFixed(1)).join(" ")}"/>`;
+  }
+  svg.innerHTML = s;
+}
+function renderSandbox(sb) {
+  if (!sb) return;
+  $("s-s").textContent = fmt(sb.sketch_visitors);
+  $("s-e").textContent = fmt(sb.exact_visitors);
+  setErr($("s-err"), sb.exact_visitors ? sb.error_pct : null);
+  $("s-mb").textContent = kb(sb.sketch_bytes);
+  $("s-me").textContent = kb(sb.exact_bytes);
+  if (sb.requests !== lastSandboxReqs && sb.exact_visitors > 0) {
+    if (sb.requests < lastSandboxReqs) history.length = 0;
+    history.push(sb.error_pct); if (history.length > 60) history.shift();
+    drawSpark();
+  }
+  lastSandboxReqs = sb.requests;
+}
+function render(d) {
+  $("site").textContent = d.site;
+  $("t-req").textContent = fmt(d.requests);
+  $("t-pv").textContent = fmt(d.page_views);
+  $("t-bot").textContent = fmt(d.bot_requests);
+  $("t-scan").textContent = fmt(d.scanner_probes);
+  $("v-s").textContent = fmt(d.visitors.sketch); $("v-e").textContent = fmt(d.visitors.exact);
+  setErr($("v-err"), d.visitors.exact ? d.visitors.error_pct : null);
+  $("h-s").textContent = fmt(d.humans.sketch); $("h-e").textContent = fmt(d.humans.exact);
+  setErr($("h-err"), d.humans.exact ? d.humans.error_pct : null);
+  const tb = $("pages"); tb.textContent = "";
+  if (!d.top_pages.length) {
+    const tr = tb.insertRow(); const td = tr.insertCell(); td.colSpan = 3; td.className = "empty";
+    td.textContent = "No page views yet.";
+  }
+  for (const p of d.top_pages) {
+    const tr = tb.insertRow();
+    const a = tr.insertCell(); a.className = "path"; a.textContent = p.key; a.title = p.key;
+    const b = tr.insertCell(); b.className = "num"; b.textContent = fmt(p.sketch);
+    const c = tr.insertCell(); c.className = "num"; c.textContent = d.memory.exact_bytes == null ? "–" : fmt(p.exact);
+  }
+  const m = d.memory, max = Math.max(m.sketch_bytes, m.exact_bytes || 0, 1);
+  $("m-s").style.width = (100 * m.sketch_bytes / max) + "%"; $("m-s-l").textContent = kb(m.sketch_bytes);
+  $("m-e").style.width = (100 * (m.exact_bytes || 0) / max) + "%"; $("m-e-l").textContent = kb(m.exact_bytes);
+  $("m-note").textContent = m.exact_bytes == null ? "Exact counting is off on this server." :
+    "The sketches are a fixed size from the moment the process starts. The exact maps grow with every new visitor and path, " +
+    "about " + m.exact_bytes_per_visitor + " bytes per visitor, so an exact visitor set outgrows the " +
+    kb(m.visitor_sketch_bytes) + " HyperLogLog at about " + fmt(m.crossover_visitors) + " visitors." +
+    (m.exact_bytes < m.sketch_bytes ? " At this site's traffic the exact maps are still smaller." : "") +
+    (m.exact_capped ? " The exact maps hit their 500,000-entry safety cap and stopped growing, so the exact column is now frozen." : "");
+  renderSandbox(d.sandbox);
+  $("dot").className = "dot";
+  $("status").textContent = "live · up " + uptime(d.uptime_seconds) + " · updated " + new Date(d.generated_unix * 1000).toLocaleTimeString();
+}
+async function poll() {
+  try {
+    const r = await fetch("/_vantage/live.json", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+  } catch (e) {
+    $("dot").className = "dot stale"; $("status").textContent = "can't reach the server, retrying…";
+  }
+}
+let cooldown = null;
+function wait(secs) {
+  const b = $("burst"); b.disabled = true; clearInterval(cooldown);
+  let left = secs;
+  b.textContent = "Wait " + left + "s";
+  cooldown = setInterval(() => {
+    left--;
+    if (left <= 0) { clearInterval(cooldown); b.disabled = false; b.textContent = "Send 2,000 requests"; }
+    else b.textContent = "Wait " + left + "s";
+  }, 1000);
+}
+$("burst").addEventListener("click", async () => {
+  $("burst").disabled = true;
+  try {
+    const r = await fetch("/_vantage/live/burst", { method: "POST" });
+    const d = await r.json();
+    if (r.status === 429) {
+      $("b-note").textContent = "Busy: too many presses right now. Try again in " + d.retry_after + "s.";
+      wait(d.retry_after); return;
+    }
+    $("b-note").textContent = "Added. " + fmt(d.requests) + " simulated requests so far.";
+    renderSandbox(d); wait(5);
+  } catch (e) { $("b-note").textContent = "That didn't go through. Try again."; $("burst").disabled = false; }
+});
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

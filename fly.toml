@@ -1,38 +1,35 @@
-# Fly.io deployment for Vantage in front of www.leo-zhang.com.
-#
-# First deploy (see DEPLOY.md for the full, zero-downtime walkthrough):
-#   fly launch --no-deploy --copy-config --name <your-app-name>
-#   fly volumes create vantage_data --size 1 --region yyz
-#   fly secrets set VANTAGE_REPORT_PASSWORD=<long random password>
-#   fly deploy
-#
-# The data plane (:8080) is public over HTTPS. The dashboard (:9090) is NOT
-# public; reach it with `fly proxy 9090:9090`. The Markdown report is public
-# only behind Basic auth, at https://www.leo-zhang.com/_vantage/report.
+# Fly.io deployment for Vantage in front of www.leo-zhang.com. Walkthrough in
+# DEPLOY.md. Runs on Fly's Free plan: one always-on shared-cpu-1x machine,
+# no volume (so deploys are blue-green, with no downtime).
 app = "REPLACE-WITH-YOUR-APP-NAME"
-primary_region = "yyz" # Toronto: closest to most visitors and to you
+primary_region = "yyz" # Toronto: closest to most visitors
 
 [build]
+image = "ghcr.io/leo-zh9/vantage:latest"
 
 [processes]
 # Args are appended to the image ENTRYPOINT (/vantage).
-# -backend must be the Vercel ORIGIN (the project's *.vercel.app domain), never
-# www.leo-zhang.com itself: once DNS points here, that would proxy to itself.
+# -backend is the Vercel ORIGIN (the project's production *.vercel.app domain),
+# never www.leo-zhang.com itself: once DNS points here, that would loop.
+# The origin is behind Vercel Deployment Protection, so every origin request
+# carries the bypass header; its value is the Fly secret
+# VANTAGE_UPSTREAM_HEADER_VALUE.
 # -ip-header Fly-Client-IP is safe because Fly's edge overwrites that header.
 app = """-listen :8080 -admin :9090 \
   -backend https://REPLACE-WITH-YOUR-PROJECT.vercel.app \
+  -upstream-header x-vercel-protection-bypass \
   -site www.leo-zhang.com -tz America/Toronto -ip-header Fly-Client-IP \
   -ratelimit 300 -ratewindow 10 \
-  -state /data/state.json -report-file /data/report.md -report-path /_vantage/report"""
+  -exact -live -stats-every 5m \
+  -report-path /_vantage/report"""
 
-[mounts]
-source = "vantage_data"
-destination = "/data"
+[deploy]
+strategy = "bluegreen"
 
 [http_service]
 internal_port = 8080
 force_https = true
-# The site must never cold-start, and stopping the machine would also reset the
+# The site must never cold-start, and stopping the machine would reset the
 # live sketches, so keep exactly one machine running.
 auto_stop_machines = "off"
 auto_start_machines = true

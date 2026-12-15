@@ -55,6 +55,7 @@ type Snapshot struct {
 	TopPages       []KeyCount        `json:"top_pages"`
 	TopReferrers   []KeyCount        `json:"top_referrers"`
 	TopProbes      []KeyCount        `json:"top_probes"`
+	TopPagesOK     []KeyCount        `json:"top_pages_ok"` // human page views that returned 2xx; safe to show publicly
 	ThrottledTotal uint64            `json:"throttled_total"`
 	BlockedIPs     []KeyCount        `json:"blocked_ips"` // the 20 heaviest
 	BlockedCount   int               `json:"blocked_count"`
@@ -63,6 +64,7 @@ type Snapshot struct {
 	History        []DayRow          `json:"history"` // finished days, newest first
 	RPSHistory     []uint64          `json:"rps_history"`
 	MemoryBytes    int               `json:"sketch_memory_bytes"`
+	Exact          *ExactComparison  `json:"exact,omitempty"` // only with EnableExact
 	GeneratedUnix  int64             `json:"generated_unix"`
 }
 
@@ -86,6 +88,7 @@ type Engine struct {
 	paths      *TopK
 	ips        *TopK
 	pages      *TopK // human page views
+	okPages    *TopK // human page views that returned 2xx (public list)
 	refs       *TopK // external referrer hosts of human page views
 	probes     *TopK // paths requested by scanners
 	latency    *Histogram
@@ -98,6 +101,7 @@ type Engine struct {
 	curSec     uint64
 	rps        *ring
 	day        *daily
+	exact      *exactCounts // nil unless EnableExact
 	statePath  string
 	ticks      int
 }
@@ -118,6 +122,7 @@ func NewEngine(bufferSize int) *Engine {
 		paths:    NewTopK(10, 0.001, 0.001),
 		ips:      NewTopK(10, 0.001, 0.001),
 		pages:    NewTopK(10, 0.002, 0.001),
+		okPages:  NewTopK(10, 0.002, 0.001),
 		refs:     NewTopK(10, 0.002, 0.001),
 		probes:   NewTopK(10, 0.002, 0.001),
 		latency:  NewHistogram(),
@@ -134,6 +139,14 @@ func NewEngine(bufferSize int) *Engine {
 // is blocked (429) until it slows down.
 func (e *Engine) EnableRateLimit(threshold uint64, window time.Duration) {
 	e.limiter = NewRateLimiter(threshold, window)
+}
+
+// EnableExact keeps exact maps of every visitor and path beside the sketches,
+// so sketch error and memory can be measured on the same traffic. Its memory
+// grows with traffic. It must be called before Run.
+func (e *Engine) EnableExact() {
+	e.exact = newExactCounts()
+	e.publish()
 }
 
 // ConfigureDaily sets the time zone that decides where one day ends and the
@@ -249,9 +262,18 @@ func (e *Engine) apply(ev Event) {
 			e.humans.Add(ev.IP)
 			e.day.visitors.Add(ev.IP)
 		}
+		if e.exact != nil {
+			e.exact.addVisitor(ev.IP)
+			if class == Human {
+				e.exact.addSet(e.exact.humans, ev.IP)
+			}
+		}
 	}
 	if ev.Path != "" {
 		e.paths.Add(ev.Path)
+		if e.exact != nil {
+			e.exact.addCount(e.exact.paths, ev.Path)
+		}
 	}
 	if ev.Blocked {
 		e.throttled++
@@ -262,6 +284,14 @@ func (e *Engine) apply(ev Event) {
 		e.pages.Add(ev.Path)
 		if ref := referrerHost(ev.Referer, ev.Host); ref != "" {
 			e.refs.Add(ref)
+		}
+		// The public list takes only pages that really exist (2xx) and short
+		// paths, so nobody can write text onto it by requesting a made-up URL.
+		if ev.Status >= 200 && ev.Status < 300 && len(ev.Path) <= maxPublicPathLen {
+			e.okPages.Add(ev.Path)
+			if e.exact != nil {
+				e.exact.addCount(e.exact.pages, ev.Path)
+			}
 		}
 	}
 	e.latency.Observe(float64(ev.Latency) / float64(time.Millisecond))
@@ -284,7 +314,8 @@ func (e *Engine) publish() {
 		classes[classLabel(class)] = n
 	}
 	memory := e.visitors.SizeBytes() + e.humans.SizeBytes() + e.day.visitors.SizeBytes() +
-		e.paths.SizeBytes() + e.ips.SizeBytes() + e.pages.SizeBytes() + e.refs.SizeBytes() + e.probes.SizeBytes()
+		e.paths.SizeBytes() + e.ips.SizeBytes() + e.pages.SizeBytes() + e.refs.SizeBytes() +
+		e.probes.SizeBytes() + e.okPages.SizeBytes()
 	var blockedIPs []KeyCount
 	var blockedCount int
 	var overflow uint64
@@ -315,6 +346,7 @@ func (e *Engine) publish() {
 		TopPages:       e.pages.Top(),
 		TopReferrers:   e.refs.Top(),
 		TopProbes:      e.probes.Top(),
+		TopPagesOK:     e.okPages.Top(),
 		ThrottledTotal: e.throttled,
 		BlockedIPs:     blockedIPs,
 		BlockedCount:   blockedCount,
@@ -325,7 +357,39 @@ func (e *Engine) publish() {
 		MemoryBytes:    memory,
 		GeneratedUnix:  time.Now().Unix(),
 	}
+	if e.exact != nil {
+		s.Exact = e.compareExact(s)
+	}
 	e.snap.Store(&s)
+}
+
+// maxPublicPathLen caps paths on the public top-pages list.
+const maxPublicPathLen = 60
+
+func (e *Engine) compareExact(s Snapshot) *ExactComparison {
+	x := e.exact
+	c := &ExactComparison{
+		UniqueVisitors:     uint64(len(x.visitors)),
+		HumanVisitors:      uint64(len(x.humans)),
+		DistinctPaths:      len(x.paths),
+		ExactBytes:         x.sizeBytes(),
+		VisitorSketchBytes: e.visitors.SizeBytes(),
+		Capped:             x.capped,
+	}
+	c.VisitorsErrorPct = errPct(s.UniqueVisitors, c.UniqueVisitors)
+	c.HumansErrorPct = errPct(s.HumanVisitors, c.HumanVisitors)
+	if n := len(x.visitors); n > 0 {
+		c.ExactBytesPerVisit = float64(x.ipBytes)/float64(n) + stringSetEntryBytes
+	}
+	for _, kc := range s.TopPagesOK {
+		c.TopPages = append(c.TopPages, PageDiff{Key: kc.Key, Sketch: kc.Count, Exact: x.pages[kc.Key]})
+	}
+	for _, kc := range s.TopPaths {
+		if ex := x.paths[kc.Key]; kc.Count > ex && kc.Count-ex > c.TopPathsMaxOver {
+			c.TopPathsMaxOver = kc.Count - ex
+		}
+	}
+	return c
 }
 
 func classLabel(class int) string {

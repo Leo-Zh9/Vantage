@@ -1,0 +1,24 @@
+# Measures the network hop Vantage adds on the live deployment: paired requests
+# to the site directly and through Vantage, every 15 minutes. Results are in
+# each run's log (lines starting with {"t":). Set the repository variables
+# PROBE_DIRECT and PROBE_THROUGH to turn it on; forks without them skip it.
+name: probe
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: vars.PROBE_DIRECT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          PROBE_BYPASS: ${{ secrets.PROBE_BYPASS }}
+        run: scripts/probe.sh "${{ vars.PROBE_DIRECT }}" "${{ vars.PROBE_THROUGH || '-' }}" 5 / /robots.txt

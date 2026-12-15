@@ -1,0 +1,28 @@
+# One-command demo: `docker compose up`, then open http://localhost:8080.
+#
+#   site     nginx serving ./examples/site (stands in for your site or API)
+#   vantage  the proxy in front of it, built from this repo
+#
+# To put Vantage in front of your own site, change -backend to its address
+# (for example http://host.docker.internal:3000 for an app on your machine)
+# and drop the site service.
+services:
+  site:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./examples/site:/usr/share/nginx/html:ro
+
+  vantage:
+    build: .
+    image: vantage:local
+    depends_on: [site]
+    ports:
+      - "${VANTAGE_PORT:-8080}:8080" # data plane: your site, through Vantage
+      - "${VANTAGE_ADMIN_PORT:-9090}:9090" # control plane: dashboard, /api/stats, /metrics (keep private in production)
+    command:
+      - -backend=http://site:80
+      - -site=demo
+      - -exact # keep exact counts beside the sketches, to compare (memory grows; fine for a demo)
+      - -live # public live page at /_vantage/live
+      - -ratelimit=300 # 300 requests per IP per 10 s, then 429
+    restart: unless-stopped

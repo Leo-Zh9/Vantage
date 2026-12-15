@@ -6,7 +6,7 @@ A Go reverse proxy that computes **real-time traffic analytics and rate limiting
 
 Counting unique visitors or the busiest paths normally means storing every key,
 so memory grows with traffic. Vantage answers the same questions from
-probabilistic sketches whose size is fixed at startup (~570 KB, or ~1.6 MB with
+probabilistic sketches whose size is fixed at startup (about 660 KB, or 1.7 MB with
 rate limiting on) no matter how much traffic flows through. It uses only the
 standard library, with every sketch implemented from scratch, and builds to one
 static binary.
@@ -33,15 +33,31 @@ static binary.
 
 ## Highlights
 
-- **Fixed memory:** a 16 KB HyperLogLog counts unique IPs within 2% of truth from 1K to 1M distinct visitors.
+- **Fixed memory:** a 16 KB HyperLogLog counts unique IPs with a 0.81% standard error; in 100 seeded trials each at 10K, 100K and 1M visitors, 95% of estimates were within 1.5%. What the sketches get wrong is in [ACCURACY.md](ACCURACY.md).
 - **Rate limiting that scales with the attack:** every request's IP is checked against a sliding-window Count-Min estimate, so there is no cap on how many offenders can be caught. In a test with 5,000 abusive IPs, all 5,000 were blocked and 0 of 2,000 normal clients were wrongly blocked. The sliding window stops clients from doubling their allowance across a window boundary.
-- **No added hot-path latency:** the proxy hands each event to one analytics goroutine over a buffered channel and never waits; the blocklist is a lock-free read (~1.7 ns).
+- **Analytics never blocks a request:** the proxy hands each event to one analytics goroutine over a buffered channel and never waits; the blocklist is a lock-free read (~1.7 ns). The proxy is still an extra network hop; its measured cost is in [RESULTS.md](RESULTS.md).
+- **Live page you can poke:** with `-live`, `/_vantage/live` shows the real totals, the sketch estimate next to an exact count (`-exact`) with the live error, and memory both ways. A sandbox lets visitors fire simulated traffic at a separate set of sketches and watch the error move.
 - **Site analytics, not just traffic:** requests are classified as human, bot or vulnerability scanner. Page views exclude assets, prefetches and bots; referrers show where visitors came from. A **Markdown report** (per-day table, top pages, referrers, probed paths) is written to a file and served behind a password. It contains no IP addresses.
 - **Survives restarts:** per-day history, including today's visitor sketch, is persisted to disk atomically.
 - **Safe client IPs:** the client IP comes from the TCP connection unless you name a header set by a trusted edge (`-ip-header Fly-Client-IP`), so clients can't forge `X-Forwarded-For` to dodge the limiter.
 - **Production hygiene:** Prometheus metrics, separate data and control ports, a pooled origin connection, race-tested CI, golangci-lint, and a distroless Docker image.
 
 ## Quick start
+
+With Docker, from a fresh clone:
+
+```bash
+git clone https://github.com/Leo-Zh9/Vantage && cd Vantage
+docker compose up
+```
+
+Then open http://localhost:8080 (a demo site, through Vantage),
+http://localhost:8080/_vantage/live (the live page) and http://localhost:9090
+(the dashboard). [compose.yaml](compose.yaml) is also the sample config: point
+`-backend` at your own site or API and drop the demo `site` service. The image
+is published as `ghcr.io/leo-zh9/vantage`.
+
+With Go:
 
 ```bash
 python3 -m http.server 8000                                       # any backend
@@ -65,6 +81,10 @@ visitors locally. Never use it on a server clients can reach directly.
 | `-report-file` / `-report-every` | empty / `30s` | write the Markdown report to a file |
 | `-report-path` | empty | serve the report on the data plane behind Basic auth (`$VANTAGE_REPORT_PASSWORD`) |
 | `-buffer` | `4096` | analytics event buffer size |
+| `-exact` | off | keep exact counts beside the sketches to measure their error and memory (memory grows, capped at 500K entries) |
+| `-live` | off | public live page at `/_vantage/live` with totals only, plus a simulated-traffic sandbox |
+| `-upstream-header` | empty | header added to every origin request, value from `$VANTAGE_UPSTREAM_HEADER_VALUE` (e.g. Vercel's `x-vercel-protection-bypass`) |
+| `-stats-every` | `0` (off) | log a `vantage-stats` JSON line (memory, CPU, sketch vs exact) this often |
 
 ## Performance
 
@@ -95,6 +115,18 @@ make test    # unit + integration tests
 make bench   # microbenchmarks
 make docker  # static distroless image
 ```
+
+## When not to use it
+
+- You want sessions, bounce rate, countries, devices, UTM campaigns or goals.
+  Vantage counts requests and IPs; it has none of those.
+- You can't put something in the request path. If Vantage is down, so is the
+  site behind it, and every request takes one more hop.
+- You need exact numbers, such as billing. The counts are estimates; see
+  [ACCURACY.md](ACCURACY.md).
+- Your traffic is small and you already keep logs. A log analyser such as
+  GoAccess gives exact counts with nothing in the path. At small scale an
+  exact map uses less memory than these sketches do.
 
 See [DESIGN.md](DESIGN.md) for the data-structure trade-offs and concurrency
 model, and [DEPLOY.md](DEPLOY.md) for putting Vantage in front of a live site.

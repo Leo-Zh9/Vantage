@@ -28,6 +28,10 @@ import (
 // config file or the process list.
 const reportPasswordEnv = "VANTAGE_REPORT_PASSWORD"
 
+// upstreamValueEnv holds the value for -upstream-header, kept out of the
+// command line for the same reason.
+const upstreamValueEnv = "VANTAGE_UPSTREAM_HEADER_VALUE"
+
 func main() {
 	listen := flag.String("listen", ":8080", "data-plane address where the proxy accepts client traffic")
 	admin := flag.String("admin", ":9090", "control-plane address for the dashboard, /api/stats, /metrics and /report.md")
@@ -42,6 +46,10 @@ func main() {
 	reportFile := flag.String("report-file", "", "write the Markdown report to this file every -report-every")
 	reportEvery := flag.Duration("report-every", 30*time.Second, "how often to rewrite -report-file")
 	reportPath := flag.String("report-path", "", "also serve the report on the data plane at this path, behind Basic auth using $"+reportPasswordEnv)
+	exact := flag.Bool("exact", false, "also keep exact counts beside the sketches, to measure sketch error and memory (memory grows with traffic)")
+	live := flag.Bool("live", false, "serve a public live page at /_vantage/live with aggregate numbers and a simulated-traffic sandbox")
+	upstreamHeader := flag.String("upstream-header", "", "header to add to every origin request, value from $"+upstreamValueEnv+" (e.g. x-vercel-protection-bypass)")
+	statsEvery := flag.Duration("stats-every", 0, "log one JSON line of process and accuracy stats this often (e.g. 5m); 0 disables")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -66,6 +74,10 @@ func main() {
 	reportOpts := server.ReportOptions{Site: *site, Location: loc}
 
 	engine := analytics.NewEngine(*buffer)
+	if *exact {
+		engine.EnableExact()
+		log.Printf("exact counting on: memory grows with distinct visitors and paths")
+	}
 	if err := engine.ConfigureDaily(loc, *state); err != nil {
 		log.Printf("warning: could not restore state from %s (starting fresh): %v", *state, err)
 	}
@@ -76,6 +88,24 @@ func main() {
 		proxy.WithInternal("/_vantage/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("ok"))
 		})),
+	}
+	if *upstreamHeader != "" {
+		v := os.Getenv(upstreamValueEnv)
+		if v == "" {
+			log.Fatalf("-upstream-header %s set but $%s is empty", *upstreamHeader, upstreamValueEnv)
+		}
+		proxyOpts = append(proxyOpts, proxy.WithUpstreamHeader(*upstreamHeader, v))
+		log.Printf("origin requests carry the %s header", *upstreamHeader)
+	}
+	var sandbox *analytics.Sandbox
+	if *live {
+		sandbox = analytics.NewSandbox(5*time.Second, 20, uint64(time.Now().UnixNano()))
+		proxyOpts = append(proxyOpts,
+			proxy.WithCountedPage(server.LivePath, server.LivePage()),
+			proxy.WithInternal(server.LiveJSONPath, server.LiveJSON(engine, sandbox, *site)),
+			proxy.WithInternal(server.LiveBurstPath, server.LiveBurst(sandbox)),
+		)
+		log.Printf("live page: %s", server.LivePath)
 	}
 	if *rateLimit > 0 {
 		engine.EnableRateLimit(uint64(*rateLimit), time.Duration(*rateWindow)*time.Second)
@@ -122,6 +152,10 @@ func main() {
 			}
 		}
 	}()
+	stopStats := make(chan struct{})
+	if *statsEvery > 0 {
+		go logStats(*statsEvery, engine, sandbox, stopStats)
+	}
 	log.Printf("vantage %s started", version.String())
 
 	stop := make(chan os.Signal, 1)
@@ -133,6 +167,7 @@ func main() {
 	defer cancel()
 	_ = dataSrv.Shutdown(ctx)
 	_ = ctrlSrv.Shutdown(ctx)
+	close(stopStats)
 	engine.Stop() // persists daily state when -state is set
 	close(stopReport)
 	<-reportDone

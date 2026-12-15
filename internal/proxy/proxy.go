@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -35,6 +36,9 @@ type Proxy struct {
 	lim      Limiter // nil disables rate limiting (the default)
 	ipHeader string  // "" = TCP peer address; otherwise the header a trusted edge sets
 	internal map[string]http.Handler
+	counted  map[string]http.Handler // served locally but observed like proxied pages
+
+	upHeader, upValue string // header added to every origin request, if set
 }
 
 // Option configures a Proxy.
@@ -73,6 +77,29 @@ func WithInternal(path string, h http.Handler) Option {
 // outbound Host header to the target's host so the origin serves the right
 // virtual host (a platform like Vercel routes by Host, so forwarding the
 // client's "localhost:8080" would miss), and sets the X-Forwarded-* headers.
+// WithCountedPage serves h at path from Vantage itself, like WithInternal, but
+// records the request as traffic, so a page Vantage serves (the live page)
+// shows up in its own counts.
+func WithCountedPage(path string, h http.Handler) Option {
+	return func(p *Proxy) {
+		if p.counted == nil {
+			p.counted = map[string]http.Handler{}
+		}
+		p.counted[path] = h
+	}
+}
+
+// WithUpstreamHeader adds name: value to every request sent to the origin,
+// and drops any copy of the header a client sent. It lets Vantage reach an
+// origin that wants a shared secret, such as Vercel's deployment-protection
+// bypass, without the secret ever leaving the proxy.
+func WithUpstreamHeader(name, value string) Option {
+	return func(p *Proxy) {
+		p.upHeader = http.CanonicalHeaderKey(strings.TrimSpace(name))
+		p.upValue = value
+	}
+}
+
 func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 	// Go's default transport keeps only 2 idle connections per host, so under
 	// concurrent load a proxy opens (and discards) a fresh origin connection
@@ -99,12 +126,21 @@ func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 	for _, opt := range opts {
 		opt(p)
 	}
+	if p.upHeader != "" {
+		rp.Rewrite = func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = target.Host
+			pr.SetXForwarded()
+			pr.Out.Header.Del(p.upHeader)
+			pr.Out.Header.Set(p.upHeader, p.upValue)
+		}
+	}
 	return p
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h, ok := p.internal[r.URL.Path]; ok {
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, p.clientIP(r))))
 		return
 	}
 	start := time.Now()
@@ -127,7 +163,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
-	p.rp.ServeHTTP(rec, r)
+	if h, ok := p.counted[r.URL.Path]; ok {
+		h.ServeHTTP(rec, r)
+	} else {
+		p.rp.ServeHTTP(rec, r)
+	}
 	ev.Status = rec.status
 	ev.Latency = time.Since(start)
 	ev.Bytes = rec.bytes
@@ -183,6 +223,15 @@ func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // clientIP returns the client's address: the configured trusted header if set
 // and present, otherwise the TCP peer address (which a client cannot forge).
+type clientIPKey struct{}
+
+// ClientIP returns the client IP the proxy resolved for a request it handed
+// to an internal handler, or "" outside one.
+func ClientIP(r *http.Request) string {
+	ip, _ := r.Context().Value(clientIPKey{}).(string)
+	return ip
+}
+
 func (p *Proxy) clientIP(r *http.Request) string {
 	switch p.ipHeader {
 	case "":

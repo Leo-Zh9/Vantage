@@ -217,7 +217,13 @@ func (t *TopK) Top() []KeyCount {
 }
 
 // SizeBytes is the sketch footprint; the leader heap is bounded by k.
-func (t *TopK) SizeBytes() int { return t.cms.SizeBytes() }
+func (t *TopK) SizeBytes() int {
+	n := t.cms.SizeBytes() + cap(t.heap)*24 // KeyCount: string header + count
+	for _, kc := range t.heap {
+		n += len(kc.Key) + stringCountEntryBytes // key bytes + its idx map entry
+	}
+	return n
+}
 
 // Reset clears the leader set and the underlying sketch for a new window.
 func (t *TopK) Reset() {

@@ -30,7 +30,7 @@ func TestLiveJSONIsAggregateOnly(t *testing.T) {
 	defer e.Stop()
 	sb := analytics.NewSandbox(5*time.Second, 20, 1)
 	front := httptest.NewServer(proxy.New(target, e, proxy.WithIPHeader("X-Forwarded-For"),
-		proxy.WithInternal(LiveJSONPath, LiveJSON(e, sb, "example.com")),
+		proxy.WithInternal(LiveJSONPath, LiveJSON(e, sb, LiveOptions{Site: "example.com"})),
 		proxy.WithInternal(LiveBurstPath, LiveBurst(sb))))
 	defer front.Close()
 

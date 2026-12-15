@@ -61,9 +61,8 @@
 <body>
 <main>
   <h1>Vantage, live</h1>
-  <p>This page is served by Vantage, the reverse proxy in front of <span id="site">my site</span>.
-    Every request to the site passes through it, and these numbers are counted from that traffic
-    since the process last started. Only totals are shown: no IPs, no user agents.</p>
+  <p>Live numbers from Vantage for <span id="site">my site</span>, counted since the process last started.
+    <span id="how"></span> Only totals are shown: no IPs, no user agents.</p>
   <div class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></div>
 
   <section>
@@ -96,6 +95,15 @@
       <tbody id="pages"></tbody>
     </table>
     <p class="note">Only pages that loaded (2xx) and paths up to 60 characters. Count-Min can only overcount, never undercount.</p>
+  </section>
+
+  <section id="hosts-sec" hidden>
+    <h2>By hostname</h2>
+    <table>
+      <thead><tr><th>hostname</th><th>requests</th></tr></thead>
+      <tbody id="hosts"></tbody>
+    </table>
+    <p class="note">The same site answers on more than one name; every one is counted.</p>
   </section>
 
   <section>
@@ -178,6 +186,9 @@ function renderSandbox(sb) {
 }
 function render(d) {
   $("site").textContent = d.site;
+  $("how").textContent = d.collector
+    ? "The site sends Vantage a copy of each request's details after serving it, so Vantage is never in the way: if it goes down, the site stays up and only the counting stops."
+    : "Vantage is the reverse proxy in front of the site, so every request passes through it.";
   $("t-req").textContent = fmt(d.requests);
   $("t-pv").textContent = fmt(d.page_views);
   $("t-bot").textContent = fmt(d.bot_requests);
@@ -196,6 +207,13 @@ function render(d) {
     const a = tr.insertCell(); a.className = "path"; a.textContent = p.key; a.title = p.key;
     const b = tr.insertCell(); b.className = "num"; b.textContent = fmt(p.sketch);
     const c = tr.insertCell(); c.className = "num"; c.textContent = d.memory.exact_bytes == null ? "–" : fmt(p.exact);
+  }
+  const hb = $("hosts"); hb.textContent = "";
+  $("hosts-sec").hidden = !(d.hosts && d.hosts.length);
+  for (const h of d.hosts || []) {
+    const tr = hb.insertRow();
+    const a = tr.insertCell(); a.className = "path"; a.textContent = h.key;
+    const b = tr.insertCell(); b.className = "num"; b.textContent = fmt(h.count);
   }
   const m = d.memory, max = Math.max(m.sketch_bytes, m.exact_bytes || 0, 1);
   $("m-s").style.width = (100 * m.sketch_bytes / max) + "%"; $("m-s-l").textContent = kb(m.sketch_bytes);

@@ -33,10 +33,15 @@ const reportPasswordEnv = "VANTAGE_REPORT_PASSWORD"
 // command line for the same reason.
 const upstreamValueEnv = "VANTAGE_UPSTREAM_HEADER_VALUE"
 
+// ingestTokenEnv holds the Bearer token apps use to send events to -ingest.
+const ingestTokenEnv = "VANTAGE_INGEST_TOKEN"
+
 func main() {
 	listen := flag.String("listen", ":8080", "data-plane address where the proxy accepts client traffic")
 	admin := flag.String("admin", ":9090", "control-plane address for the dashboard, /api/stats, /metrics and /report.md")
-	backend := flag.String("backend", "", "origin URL to proxy to, e.g. http://localhost:8000 (required)")
+	backend := flag.String("backend", "", "origin URL to proxy to, e.g. http://localhost:8000 (required unless -ingest)")
+	ingest := flag.Bool("ingest", false, "accept copies of request metadata from apps at POST /_vantage/ingest (Bearer $"+ingestTokenEnv+"); with no -backend, Vantage is only a collector and never in a request path")
+	siteHosts := flag.String("site-hosts", "", "comma-separated hostnames the live page may show request counts for")
 	buffer := flag.Int("buffer", 4096, "analytics event buffer size; events are dropped when full")
 	rateLimit := flag.Int("ratelimit", 0, "max requests per client IP within -ratewindow before returning 429; 0 disables")
 	rateWindow := flag.Int("ratewindow", 10, "rate-limit sliding window in seconds")
@@ -66,18 +71,22 @@ func main() {
 		fmt.Println("vantage", version.String())
 		return
 	}
-	if *backend == "" {
-		log.Fatal("missing required -backend URL (e.g. -backend http://localhost:8000)")
-	}
-	target, err := url.Parse(*backend)
-	if err != nil || target.Scheme == "" || target.Host == "" {
-		log.Fatalf("invalid -backend %q: expected an absolute URL like http://host:port", *backend)
+	var target *url.URL
+	switch {
+	case *backend != "":
+		t, err := url.Parse(*backend)
+		if err != nil || t.Scheme == "" || t.Host == "" {
+			log.Fatalf("invalid -backend %q: expected an absolute URL like http://host:port", *backend)
+		}
+		target = t
+	case !*ingest:
+		log.Fatal("missing -backend URL (e.g. -backend http://localhost:8000), or -ingest to run as a collector")
 	}
 	loc, err := time.LoadLocation(*tz)
 	if err != nil {
 		log.Fatalf("invalid -tz %q: %v", *tz, err)
 	}
-	if *site == "" {
+	if *site == "" && target != nil {
 		*site = target.Host
 	}
 	reportOpts := server.ReportOptions{Site: *site, Location: loc}
@@ -120,12 +129,22 @@ func main() {
 		proxyOpts = append(proxyOpts, proxy.WithUpstreamHeader(*upstreamHeader, v))
 		log.Printf("origin requests carry the %s header", *upstreamHeader)
 	}
+	var px *proxy.Proxy // set below; the ingest handler borrows its path rules
+	if *ingest {
+		tok := os.Getenv(ingestTokenEnv)
+		if len(tok) < 16 {
+			log.Fatalf("-ingest needs $%s of at least 16 characters", ingestTokenEnv)
+		}
+		proxyOpts = append(proxyOpts, proxy.WithInternal(server.IngestPath,
+			server.Ingest(engine, tok, func(p string) string { return px.RecordedPath(p) })))
+		log.Printf("ingest: POST %s", server.IngestPath)
+	}
 	var sandbox *analytics.Sandbox
 	if *live {
 		sandbox = analytics.NewSandbox(5*time.Second, 20, uint64(time.Now().UnixNano()))
 		proxyOpts = append(proxyOpts,
 			proxy.WithCountedPage(server.LivePath, server.LivePage()),
-			proxy.WithInternal(server.LiveJSONPath, server.LiveJSON(engine, sandbox, *site)),
+			proxy.WithInternal(server.LiveJSONPath, server.LiveJSON(engine, sandbox, server.LiveOptions{Site: *site, Hosts: splitList(*siteHosts), Collector: target == nil})),
 			proxy.WithInternal(server.LiveBurstPath, server.LiveBurst(sandbox)),
 		)
 		log.Printf("live page: %s", server.LivePath)
@@ -150,10 +169,15 @@ func main() {
 	}
 	go engine.Run()
 
-	dataSrv := &http.Server{Addr: *listen, Handler: proxy.New(target, engine, proxyOpts...), ReadHeaderTimeout: 5 * time.Second}
+	px = proxy.New(target, engine, proxyOpts...)
+	dataSrv := &http.Server{Addr: *listen, Handler: px, ReadHeaderTimeout: 5 * time.Second}
 	ctrlSrv := &http.Server{Addr: *admin, Handler: server.NewAdmin(engine, reportOpts), ReadHeaderTimeout: 5 * time.Second}
 
-	go serve(dataSrv, fmt.Sprintf("data plane %s -> %s", *listen, target))
+	if target == nil {
+		go serve(dataSrv, fmt.Sprintf("data plane %s (collector only, no backend)", *listen))
+	} else {
+		go serve(dataSrv, fmt.Sprintf("data plane %s -> %s", *listen, target))
+	}
 	go serve(ctrlSrv, fmt.Sprintf("control plane %s (dashboard /, /api/stats, /metrics, /report.md)", *admin))
 
 	stopReport := make(chan struct{})
@@ -198,6 +222,16 @@ func main() {
 		writeReport(*reportFile, engine, reportOpts)
 	}
 	log.Println("stopped")
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // flagsFromEnv lets every flag come from the environment as VANTAGE_<NAME>

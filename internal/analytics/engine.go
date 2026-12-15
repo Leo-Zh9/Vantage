@@ -3,6 +3,7 @@ package analytics
 import (
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -56,6 +57,7 @@ type Snapshot struct {
 	TopReferrers   []KeyCount        `json:"top_referrers"`
 	TopProbes      []KeyCount        `json:"top_probes"`
 	TopPagesOK     []KeyCount        `json:"top_pages_ok"` // human page views that returned 2xx; safe to show publicly
+	TopHosts       []KeyCount        `json:"top_hosts"`    // requests per Host header
 	ThrottledTotal uint64            `json:"throttled_total"`
 	BlockedIPs     []KeyCount        `json:"blocked_ips"` // the 20 heaviest
 	BlockedCount   int               `json:"blocked_count"`
@@ -89,6 +91,7 @@ type Engine struct {
 	ips        *TopK
 	pages      *TopK // human page views
 	okPages    *TopK // human page views that returned 2xx (public list)
+	hosts      *TopK // requests per Host header
 	refs       *TopK // external referrer hosts of human page views
 	probes     *TopK // paths requested by scanners
 	latency    *Histogram
@@ -123,6 +126,7 @@ func NewEngine(bufferSize int) *Engine {
 		ips:      NewTopK(10, 0.001, 0.001),
 		pages:    NewTopK(10, 0.002, 0.001),
 		okPages:  NewTopK(10, 0.002, 0.001),
+		hosts:    NewTopK(10, 0.002, 0.001),
 		refs:     NewTopK(10, 0.002, 0.001),
 		probes:   NewTopK(10, 0.002, 0.001),
 		latency:  NewHistogram(),
@@ -269,6 +273,9 @@ func (e *Engine) apply(ev Event) {
 			}
 		}
 	}
+	if ev.Host != "" {
+		e.hosts.Add(strings.ToLower(ev.Host))
+	}
 	if ev.Path != "" {
 		e.paths.Add(ev.Path)
 		if e.exact != nil {
@@ -287,7 +294,9 @@ func (e *Engine) apply(ev Event) {
 		}
 		// The public list takes only pages that really exist (2xx) and short
 		// paths, so nobody can write text onto it by requesting a made-up URL.
-		if ev.Status >= 200 && ev.Status < 300 && len(ev.Path) <= maxPublicPathLen {
+		// Status 0 means unknown: an event from a hook that runs before the
+		// response (edge middleware), which only reports the site's real routes.
+		if (ev.Status == 0 || ev.Status >= 200 && ev.Status < 300) && len(ev.Path) <= maxPublicPathLen {
 			e.okPages.Add(ev.Path)
 			if e.exact != nil {
 				e.exact.addCount(e.exact.pages, ev.Path)
@@ -315,7 +324,7 @@ func (e *Engine) publish() {
 	}
 	memory := e.visitors.SizeBytes() + e.humans.SizeBytes() + e.day.visitors.SizeBytes() +
 		e.paths.SizeBytes() + e.ips.SizeBytes() + e.pages.SizeBytes() + e.refs.SizeBytes() +
-		e.probes.SizeBytes() + e.okPages.SizeBytes()
+		e.probes.SizeBytes() + e.okPages.SizeBytes() + e.hosts.SizeBytes()
 	var blockedIPs []KeyCount
 	var blockedCount int
 	var overflow uint64
@@ -347,6 +356,7 @@ func (e *Engine) publish() {
 		TopReferrers:   e.refs.Top(),
 		TopProbes:      e.probes.Top(),
 		TopPagesOK:     e.okPages.Top(),
+		TopHosts:       e.hosts.Top(),
 		ThrottledTotal: e.throttled,
 		BlockedIPs:     blockedIPs,
 		BlockedCount:   blockedCount,

@@ -114,7 +114,17 @@ func WithPathCollapse(prefixes []string) Option {
 	return func(p *Proxy) { p.collapse = prefixes }
 }
 
+// New returns a proxy to target. With a nil target it is a collector: it
+// serves only its internal paths (health, ingest, live page) and answers 404
+// to everything else, without recording it.
 func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
+	if target == nil {
+		p := &Proxy{obs: obs}
+		for _, opt := range opts {
+			opt(p)
+		}
+		return p
+	}
 	// Go's default transport keeps only 2 idle connections per host, so under
 	// concurrent load a proxy opens (and discards) a fresh origin connection
 	// for nearly every request. That adds a TCP+TLS handshake to each request
@@ -162,6 +172,14 @@ func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h, ok := p.internal[r.URL.Path]; ok {
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, p.clientIP(r))))
+		return
+	}
+	if p.rp == nil {
+		if h, ok := p.counted[r.URL.Path]; ok {
+			p.serveCounted(w, r, h)
+			return
+		}
+		http.NotFound(w, r)
 		return
 	}
 	start := time.Now()
@@ -244,6 +262,20 @@ func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // clientIP returns the client's address: the configured trusted header if set
 // and present, otherwise the TCP peer address (which a client cannot forge).
+// serveCounted serves a local page in collector mode and records it.
+func (p *Proxy) serveCounted(w http.ResponseWriter, r *http.Request, h http.Handler) {
+	start := time.Now()
+	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+	h.ServeHTTP(rec, r)
+	p.obs.Observe(analytics.Event{IP: p.clientIP(r), Method: r.Method, Host: r.Host, Path: p.recordedPath(r.URL.Path),
+		UserAgent: r.UserAgent(), Referer: r.Referer(), Prefetch: isPrefetch(r), Status: rec.status,
+		Latency: time.Since(start), Bytes: rec.bytes})
+}
+
+// RecordedPath applies the proxy's path rules (-path-collapse, -path-ids) to
+// a path, so events that arrive by ingest are stored the same way.
+func (p *Proxy) RecordedPath(path string) string { return p.recordedPath(path) }
+
 func (p *Proxy) recordedPath(path string) string {
 	if len(p.collapse) > 0 {
 		path = analytics.CollapseAfter(path, p.collapse)

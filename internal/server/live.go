@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Leo-Zh9/vantage/internal/analytics"
@@ -46,6 +47,8 @@ type LiveView struct {
 	Visitors      Compare                `json:"visitors"`
 	Humans        Compare                `json:"humans"`
 	TopPages      []analytics.PageDiff   `json:"top_pages"`
+	Hosts         []analytics.KeyCount   `json:"hosts"` // only hostnames on the -site-hosts list
+	Collector     bool                   `json:"collector"`
 	Memory        LiveMemory             `json:"memory"`
 	Sandbox       *analytics.SandboxView `json:"sandbox,omitempty"`
 }
@@ -69,17 +72,25 @@ type LiveMemory struct {
 }
 
 // LiveJSON serves the numbers behind the live page.
-func LiveJSON(s Snapshotter, sb *analytics.Sandbox, site string) http.Handler {
+// LiveOptions describe the deployment to the live page.
+type LiveOptions struct {
+	Site      string
+	Hosts     []string // hostnames whose request counts may be shown
+	Collector bool     // events arrive from the site's hook, not through a proxy
+}
+
+func LiveJSON(s Snapshotter, sb *analytics.Sandbox, o LiveOptions) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(buildLive(s.Snapshot(), sb, site))
+		_ = json.NewEncoder(w).Encode(buildLive(s.Snapshot(), sb, o))
 	})
 }
 
-func buildLive(snap analytics.Snapshot, sb *analytics.Sandbox, site string) LiveView {
+func buildLive(snap analytics.Snapshot, sb *analytics.Sandbox, o LiveOptions) LiveView {
 	v := LiveView{
-		Site:          site,
+		Site:          o.Site,
+		Collector:     o.Collector,
 		StartedUnix:   snap.StartedUnix,
 		UptimeSeconds: math.Round(snap.UptimeSeconds),
 		GeneratedUnix: snap.GeneratedUnix,
@@ -105,6 +116,16 @@ func buildLive(snap analytics.Snapshot, sb *analytics.Sandbox, site string) Live
 	} else {
 		for _, kc := range snap.TopPagesOK {
 			v.TopPages = append(v.TopPages, analytics.PageDiff{Key: kc.Key, Sketch: kc.Count})
+		}
+	}
+	// A Host header is whatever the client sent, so only listed hostnames are
+	// shown; anything else would let a stranger write text onto the page.
+	v.Hosts = []analytics.KeyCount{}
+	for _, kc := range snap.TopHosts {
+		for _, h := range o.Hosts {
+			if strings.EqualFold(kc.Key, h) {
+				v.Hosts = append(v.Hosts, kc)
+			}
 		}
 	}
 	if v.TopPages == nil {

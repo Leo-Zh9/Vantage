@@ -67,8 +67,7 @@ func TestCountedPageIsServedLocallyAndObserved(t *testing.T) {
 }
 
 func TestRedirectToOriginHostIsPointedBackAtPublicHost(t *testing.T) {
-	var origin *httptest.Server
-	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/portal": // what Starlette's redirect_slashes does: absolute, built from Host
 			http.Redirect(w, r, "http://"+r.Host+"/portal/?x=1", http.StatusTemporaryRedirect)

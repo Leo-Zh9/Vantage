@@ -112,7 +112,7 @@ func fault(args []string) {
 			return
 		}
 		mode.Store(m)
-		fmt.Fprintln(w, m)
+		_, _ = fmt.Fprintln(w, m)
 	})
 	log.Printf("fault proxy %s -> %s, control %s", *listen, *to, *control)
 	log.Fatal(http.ListenAndServe(*control, nil))

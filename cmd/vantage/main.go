@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // the distroless image has no zoneinfo; embed it for -tz
@@ -50,8 +51,13 @@ func main() {
 	live := flag.Bool("live", false, "serve a public live page at /_vantage/live with aggregate numbers and a simulated-traffic sandbox")
 	upstreamHeader := flag.String("upstream-header", "", "header to add to every origin request, value from $"+upstreamValueEnv+" (e.g. x-vercel-protection-bypass)")
 	statsEvery := flag.Duration("stats-every", 0, "log one JSON line of process and accuracy stats this often (e.g. 5m); 0 disables")
+	pathCollapse := flag.String("path-collapse", "", "comma-separated path prefixes whose tail is recorded as :rest (e.g. /api/links/ for signed download links)")
+	pathIDs := flag.Bool("path-ids", false, "record paths with id-like segments (UUIDs, numbers, tokens) collapsed to :id")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if err := flagsFromEnv(); err != nil {
+		log.Fatal(err)
+	}
 
 	if *showVersion {
 		fmt.Println("vantage", version.String())
@@ -88,6 +94,20 @@ func main() {
 		proxy.WithInternal("/_vantage/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("ok"))
 		})),
+	}
+	if *pathCollapse != "" {
+		var prefixes []string
+		for _, p := range strings.Split(*pathCollapse, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				prefixes = append(prefixes, p)
+			}
+		}
+		proxyOpts = append(proxyOpts, proxy.WithPathCollapse(prefixes))
+		log.Printf("paths recorded as :rest after %v", prefixes)
+	}
+	if *pathIDs {
+		proxyOpts = append(proxyOpts, proxy.WithPathIDs())
+		log.Printf("paths are recorded with ids collapsed to :id")
 	}
 	if *upstreamHeader != "" {
 		v := os.Getenv(upstreamValueEnv)
@@ -175,6 +195,27 @@ func main() {
 		writeReport(*reportFile, engine, reportOpts)
 	}
 	log.Println("stopped")
+}
+
+// flagsFromEnv lets every flag come from the environment as VANTAGE_<NAME>
+// (-ip-header -> VANTAGE_IP_HEADER), for platforms configured through
+// variables. A flag given on the command line wins.
+func flagsFromEnv() error {
+	set := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	var err error
+	flag.VisitAll(func(f *flag.Flag) {
+		if set[f.Name] || err != nil {
+			return
+		}
+		env := "VANTAGE_" + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
+		if v, ok := os.LookupEnv(env); ok {
+			if e := f.Value.Set(v); e != nil {
+				err = fmt.Errorf("$%s: %v", env, e)
+			}
+		}
+	})
+	return err
 }
 
 func writeReport(path string, s server.Snapshotter, o server.ReportOptions) {

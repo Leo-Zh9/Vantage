@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -62,5 +63,53 @@ func TestCountedPageIsServedLocallyAndObserved(t *testing.T) {
 	_ = resp.Body.Close()
 	if seenIP != "203.0.113.9" || len(obs.events) != 1 {
 		t.Errorf("internal handler saw IP %q, events=%d; want 203.0.113.9 and no new event", seenIP, len(obs.events))
+	}
+}
+
+func TestRedirectToOriginHostIsPointedBackAtPublicHost(t *testing.T) {
+	var origin *httptest.Server
+	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/portal": // what Starlette's redirect_slashes does: absolute, built from Host
+			http.Redirect(w, r, "http://"+r.Host+"/portal/?x=1", http.StatusTemporaryRedirect)
+		case "/port":
+			http.Redirect(w, r, "https://"+strings.ToUpper(r.Host)+":443/x", http.StatusFound)
+		case "/away":
+			http.Redirect(w, r, "https://auth.example.com/login", http.StatusFound)
+		}
+	}))
+	defer origin.Close()
+	target, _ := url.Parse(origin.URL)
+	front := httptest.NewServer(New(target, &capture{}))
+	defer front.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	req, _ := http.NewRequest(http.MethodGet, front.URL+"/portal", nil)
+	req.Host = "web-production.example.app"
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get("Location"); got != "http://web-production.example.app/portal/?x=1" {
+		t.Errorf("Location = %q, want the public host", got)
+	}
+
+	// httptest origins have a port, so build the default-port case by hand.
+	resp2 := &http.Response{Header: http.Header{"Location": {"https://RAPID-ORIGIN.up.railway.app:443/x"}},
+		Request: &http.Request{Header: http.Header{"X-Forwarded-Host": {"web-production.example.app"}}}}
+	rewriteLocation(resp2, "rapid-origin.up.railway.app")
+	if got := resp2.Header.Get("Location"); got != "https://web-production.example.app/x" {
+		t.Errorf("default port / case: Location = %q", got)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, front.URL+"/away", nil)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get("Location"); got != "https://auth.example.com/login" {
+		t.Errorf("a redirect to another host was changed: %q", got)
 	}
 }

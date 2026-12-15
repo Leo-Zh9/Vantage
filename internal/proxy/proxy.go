@@ -38,7 +38,9 @@ type Proxy struct {
 	internal map[string]http.Handler
 	counted  map[string]http.Handler // served locally but observed like proxied pages
 
-	upHeader, upValue string // header added to every origin request, if set
+	upHeader, upValue string   // header added to every origin request, if set
+	pathIDs           bool     // record paths with id-like segments collapsed to ":id"
+	collapse          []string // record everything after these prefixes as ":rest"
 }
 
 // Option configures a Proxy.
@@ -100,6 +102,18 @@ func WithUpstreamHeader(name, value string) Option {
 	}
 }
 
+// WithPathIDs records paths with id-like segments (UUIDs, numbers, long hex,
+// opaque tokens) replaced by ":id", so analytics never hold per-record ids.
+// The request itself is proxied unchanged.
+func WithPathIDs() Option {
+	return func(p *Proxy) { p.pathIDs = true }
+}
+
+// WithPathCollapse records everything after any of the prefixes as ":rest".
+func WithPathCollapse(prefixes []string) Option {
+	return func(p *Proxy) { p.collapse = prefixes }
+}
+
 func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 	// Go's default transport keeps only 2 idle connections per host, so under
 	// concurrent load a proxy opens (and discards) a fresh origin connection
@@ -117,6 +131,13 @@ func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
 			pr.SetXForwarded()
+		},
+		// The origin sees its own host, so redirects it builds from the Host
+		// header point at the origin. Point them back at the host the client
+		// used, or the browser leaves the proxy (and its cookies) behind.
+		ModifyResponse: func(resp *http.Response) error {
+			rewriteLocation(resp, target.Host)
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			w.WriteHeader(http.StatusBadGateway)
@@ -148,7 +169,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		IP:        p.clientIP(r),
 		Method:    r.Method,
 		Host:      r.Host,
-		Path:      r.URL.Path,
+		Path:      p.recordedPath(r.URL.Path),
 		UserAgent: r.UserAgent(),
 		Referer:   r.Referer(),
 		Prefetch:  isPrefetch(r),
@@ -223,6 +244,34 @@ func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // clientIP returns the client's address: the configured trusted header if set
 // and present, otherwise the TCP peer address (which a client cannot forge).
+func (p *Proxy) recordedPath(path string) string {
+	if len(p.collapse) > 0 {
+		path = analytics.CollapseAfter(path, p.collapse)
+	}
+	if p.pathIDs {
+		path = analytics.CollapseIDs(path)
+	}
+	return path
+}
+
+func rewriteLocation(resp *http.Response, originHost string) {
+	loc := resp.Header.Get("Location")
+	if loc == "" || resp.Request == nil {
+		return
+	}
+	public := resp.Request.Header.Get("X-Forwarded-Host")
+	u, err := url.Parse(loc)
+	if err != nil || public == "" || !strings.EqualFold(stripDefaultPort(u.Host), stripDefaultPort(originHost)) {
+		return
+	}
+	u.Host = public
+	resp.Header.Set("Location", u.String())
+}
+
+func stripDefaultPort(h string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(h, ":443"), ":80")
+}
+
 type clientIPKey struct{}
 
 // ClientIP returns the client IP the proxy resolved for a request it handed

@@ -85,6 +85,17 @@ visitors locally. Never use it on a server clients can reach directly.
 | `-live` | off | public live page at `/_vantage/live` with totals only, plus a simulated-traffic sandbox |
 | `-upstream-header` | empty | header added to every origin request, value from `$VANTAGE_UPSTREAM_HEADER_VALUE` (e.g. Vercel's `x-vercel-protection-bypass`) |
 | `-stats-every` | `0` (off) | log a `vantage-stats` JSON line (memory, CPU, sketch vs exact) this often |
+| `-path-ids` | off | record paths with id-like segments (UUIDs, numbers, tokens, anything with `@`) as `:id` |
+| `-path-collapse` | empty | comma-separated prefixes whose tail is recorded as `:rest`, for routes that carry a credential or a name |
+
+Every flag can also come from the environment as `VANTAGE_<NAME>` (`-ip-header` →
+`VANTAGE_IP_HEADER`), which is how you configure it on Railway, Render or in
+compose. A flag on the command line wins.
+
+What Vantage never records: request or response bodies, cookies, auth
+headers, or query strings. It keeps the path, method, status, size, timing,
+User-Agent, Referer and client IP; IPs live only in memory, for counting and
+rate limiting, and appear only on the private control port.
 
 ## Performance
 

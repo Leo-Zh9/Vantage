@@ -33,6 +33,7 @@ static binary.
 
 ## Highlights
 
+- **Out of the request path if you want it:** run Vantage as a collector (`-ingest`) and have the site send it a copy of each request in the background. If Vantage is killed, unreachable, hanging or slow, the site serves as before and only the counting stops: 0 errors across 42,000 requests in [the failure test](RESULTS.md#failure-test-the-sites-keep-serving-when-vantage-fails). Or run it as a reverse proxy in front of the site, with nothing to add to the site.
 - **Fixed memory:** a 16 KB HyperLogLog counts unique IPs with a 0.81% standard error; in 100 seeded trials each at 10K, 100K and 1M visitors, 95% of estimates were within 1.5%. What the sketches get wrong is in [ACCURACY.md](ACCURACY.md).
 - **Rate limiting that scales with the attack:** every request's IP is checked against a sliding-window Count-Min estimate, so there is no cap on how many offenders can be caught. In a test with 5,000 abusive IPs, all 5,000 were blocked and 0 of 2,000 normal clients were wrongly blocked. The sliding window stops clients from doubling their allowance across a window boundary.
 - **Analytics never blocks a request:** the proxy hands each event to one analytics goroutine over a buffered channel and never waits; the blocklist is a lock-free read (~1.7 ns). The proxy is still an extra network hop; its measured cost is in [RESULTS.md](RESULTS.md).
@@ -72,7 +73,7 @@ visitors locally. Never use it on a server clients can reach directly.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `-backend` | required | origin URL to proxy |
+| `-backend` | required unless `-ingest` | origin URL to proxy |
 | `-listen` / `-admin` | `:8080` / `:9090` | data-plane / control-plane addresses |
 | `-ip-header` | empty (TCP peer) | header a trusted edge sets with the client IP |
 | `-ratelimit` / `-ratewindow` | `0` (off) / `10`s | max requests per IP per sliding window |
@@ -86,6 +87,8 @@ visitors locally. Never use it on a server clients can reach directly.
 | `-upstream-header` | empty | header added to every origin request, value from `$VANTAGE_UPSTREAM_HEADER_VALUE` (e.g. Vercel's `x-vercel-protection-bypass`) |
 | `-stats-every` | `0` (off) | log a `vantage-stats` JSON line (memory, CPU, sketch vs exact) this often |
 | `-path-ids` | off | record paths with id-like segments (UUIDs, numbers, tokens, anything with `@`) as `:id` |
+| `-ingest` | off | accept events at `POST /_vantage/ingest` (Bearer `$VANTAGE_INGEST_TOKEN`); with no `-backend` Vantage is only a collector |
+| `-site-hosts` | empty | hostnames the live page may show counts for |
 | `-path-collapse` | empty | comma-separated prefixes whose tail is recorded as `:rest`, for routes that carry a credential or a name |
 
 Every flag can also come from the environment as `VANTAGE_<NAME>` (`-ip-header` →
@@ -131,8 +134,9 @@ make docker  # static distroless image
 
 - You want sessions, bounce rate, countries, devices, UTM campaigns or goals.
   Vantage counts requests and IPs; it has none of those.
-- You can't put something in the request path. If Vantage is down, so is the
-  site behind it, and every request takes one more hop.
+- You run it as a proxy without a failover in front of it. Then if Vantage is
+  down, so is the site, and every request takes one more hop. Collector mode
+  avoids both.
 - You need exact numbers, such as billing. The counts are estimates; see
   [ACCURACY.md](ACCURACY.md).
 - Your traffic is small and you already keep logs. A log analyser such as

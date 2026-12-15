@@ -1,38 +1,86 @@
 # Deploying Vantage
 
+There are two ways to run Vantage. Use the first unless you have a reason not
+to.
+
+1. **As a collector, out of the request path (recommended).** Visitors reach
+   your site directly. The site sends Vantage a copy of each request's
+   metadata in the background and never waits for an answer. If Vantage is
+   down, slow or unreachable, the site is unaffected and only the counting
+   stops. This is how both of my deployments run.
+2. **As a reverse proxy in front of the site.** Nothing to add to the site,
+   but Vantage is then in the request path: if it is down, the site is down.
+   Only do this with a health-checked failover in front of it that is not
+   Vantage itself (a cloud load balancer that falls back to the origin).
+   Without one, it is a single point of failure.
+
 Vantage is configured entirely through `VANTAGE_*` variables (each flag
 `-some-flag` is also `VANTAGE_SOME_FLAG`), so any platform that runs a
-container works. These notes cover Railway, which is where mine runs, in two
-setups:
+container works. Pin the image to a commit
+(`ghcr.io/leo-zh9/vantage:sha-<short>`), not `:latest`, so a redeploy never
+picks up code you haven't looked at.
 
-1. in front of a site hosted elsewhere (my personal site on Vercel), and
-2. in front of an app that already runs on Railway.
+## 1. Collector mode
 
-Pin the image to a commit (`ghcr.io/leo-zh9/vantage:sha-<short>`), not
-`:latest`, so a redeploy never picks up code you haven't looked at.
+Run Vantage with `VANTAGE_INGEST=true` and no backend, and give it a token in
+`VANTAGE_INGEST_TOKEN` (16+ characters). It then answers only
+`/_vantage/healthz`, `/_vantage/ingest`, and the live page if `VANTAGE_LIVE`
+is on.
 
-## What it costs and what can go wrong
+The site posts JSON arrays of up to 500 events to `POST /_vantage/ingest`
+with `Authorization: Bearer <token>`:
 
-- **Cost:** one small container. Vantage idles at a few tens of MB of RAM and
-  almost no CPU; on Railway's usage pricing that is well under a dollar a
-  month, plus egress for the traffic it relays.
-- **Latency:** every request takes one more hop. The measured cost is in
-  [RESULTS.md](RESULTS.md).
-- **Availability:** if Vantage is down, the site behind it is down. Railway
-  restarts it on a failed health check (`/_vantage/healthz`). Rollback is
-  always one DNS record or one domain move, written down below.
+```json
+[{"ip":"203.0.113.9","method":"GET","host":"www.example.com","path":"/about",
+  "ua":"Mozilla/5.0 ...","ref":"https://news.ycombinator.com/","status":200,"ms":12.5,"bytes":5120}]
+```
+
+`status: 0` means unknown, for a hook that runs before the response. Query
+strings are dropped on arrival, and `VANTAGE_PATH_IDS` and
+`VANTAGE_PATH_COLLAPSE` apply as for proxied traffic.
+
+The hook on the site must never make a request wait:
+
+- **A Python (ASGI) app:** a middleware that appends each request's metadata
+  to a bounded queue after the response, and a background task that posts the
+  queue every couple of seconds with a short deadline, dropping what fails.
+  The one I use is linked from [RESULTS.md](RESULTS.md).
+- **Next.js on Vercel:** `proxy.ts` that posts one event with
+  `event.waitUntil(fetch(..., {signal: AbortSignal.timeout(1500)}).catch(() => {}))`
+  and returns `NextResponse.next()` at once, with the whole body in
+  `try/catch`. Its `matcher` should list only the site's real pages.
+
+**What you lose when Vantage is down:** the events for that time. The hooks
+don't retry, on purpose. A queue that fills up drops its oldest events. The
+stats lag the traffic by up to one flush interval (2 s in the Python hook).
+
+`scripts/failtest.sh` loads an app while its collector is killed, refusing
+connections, hanging and answering in 5 s, and reports errors and latency per
+phase. My numbers are in [RESULTS.md](RESULTS.md).
+
+## 2. Reverse proxy mode
+
+### What it costs and what can go wrong
+
+- **Availability:** if Vantage is down, the site behind it is down. The
+  platform restarts it on a failed health check (`/_vantage/healthz`), but
+  that isn't failover. Rollback is one DNS record or one domain move,
+  written down below.
+- **Latency:** every request takes one more hop.
 - **The origin sees Vantage, not the visitor.** Its own analytics, geo and bot
-  rules see Railway's address. Vantage passes `X-Forwarded-For`,
+  rules see the proxy's address. Vantage passes `X-Forwarded-For`,
   `X-Forwarded-Host` and `X-Forwarded-Proto`.
 - **Redirects:** the origin gets its own hostname in `Host`. Vantage rewrites
   any redirect that points at the origin's hostname back to the hostname the
   visitor used.
 
-## Variables
+## Variables (both modes)
 
 | Variable | Example | Notes |
 |---|---|---|
-| `VANTAGE_BACKEND` | `https://origin.example.com` | required |
+| `VANTAGE_BACKEND` | `https://origin.example.com` | proxy mode only; leave empty for a collector |
+| `VANTAGE_INGEST` + `VANTAGE_INGEST_TOKEN` | `true` | collector mode: accept events at `/_vantage/ingest` |
+| `VANTAGE_SITE_HOSTS` | `www.example.com,example.com` | hostnames the live page may show counts for |
 | `VANTAGE_LISTEN` | `:8080` | point the Railway domain at this port |
 | `VANTAGE_IP_HEADER` | `X-Real-IP` | Railway's edge sets it; don't use a header clients can set themselves |
 | `VANTAGE_SITE`, `VANTAGE_TZ` | `www.leo-zhang.com`, `America/Toronto` | report title, where days start |
@@ -45,7 +93,9 @@ Pin the image to a commit (`ghcr.io/leo-zh9/vantage:sha-<short>`), not
 | `VANTAGE_REPORT_PATH` + `VANTAGE_REPORT_PASSWORD` | `/_vantage/report` | Markdown report behind Basic auth |
 | `VANTAGE_UPSTREAM_HEADER` + `VANTAGE_UPSTREAM_HEADER_VALUE` | `x-vercel-protection-bypass` | a header sent to the origin on every request |
 
-## 1. In front of a site on Vercel
+## Proxy mode, step by step
+
+### In front of a site on Vercel
 
 The site's `*.vercel.app` URLs sit behind Vercel Deployment Protection (a
 302 to a Vercel login), so Vantage sends Vercel's bypass header instead:
@@ -74,7 +124,7 @@ redirects to `www`.
 **Rollback:** delete the `www` CNAME in Vercel. With a 60 s TTL, traffic goes
 straight back to Vercel, because `www` never left the project.
 
-## 2. In front of an app already on Railway
+### In front of an app already on Railway
 
 If the app's users reach it at a Railway hostname
 (`app-production-xxxx.up.railway.app`), and that hostname is baked into OAuth

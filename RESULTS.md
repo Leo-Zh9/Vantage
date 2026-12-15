@@ -5,46 +5,84 @@ and small numbers stay in.
 
 ## Status (15 Dec 2026)
 
-| Deployment | In front since | Notes |
-|---|---|---|
-| a work app I help build (not public yet; testers only) | 15 Dec, 22:45 UTC | Railway us-west2, same region as the app |
-| www.leo-zhang.com | not yet | deployed and tested on its Railway URL; waiting for a DNS change |
+Vantage now runs **out of the request path**: each site sends it a copy of
+each request's details in the background and never waits for an answer. If
+Vantage or its host goes down, the sites stay up and only the counting stops.
+The failure test below shows that.
 
-Both run the image `ghcr.io/leo-zh9/vantage:sha-334752f` on Railway, each
-limited to 0.25 vCPU and 256 MB.
-
-For the work app, Vantage records only totals, sketch-vs-exact errors and memory.
-Paths are recorded with ids collapsed and download-link tokens dropped, and
-none of its paths are published here.
-
-## First numbers: the work app, first hour
-
-Too little traffic to say much. These numbers show the deployment works, not
-how it behaves under load.
-
-| | value |
+| Deployment | State |
 |---|---|
-| requests in the first 5 minutes | 45, from 2 distinct clients (mostly my own checks) |
-| resident memory | 11.7 MB (Railway's own metric: 13 MB) |
-| CPU | 0.25 s in 5 minutes; Railway shows under 0.1% of a vCPU on average |
-| sketch memory | 660 KB, fixed |
-| exact-count memory | 354 bytes (2 visitors, 5 paths) |
-| sketch error | 0 (2 visitors; linear counting is exact this small) |
+| a work app I help build (not public yet; testers only) | the hook is in review as a pull request; it's off until a collector URL and token are set |
+| www.leo-zhang.com | the hook (Next.js `proxy.ts`) is built and tested locally; it isn't deployed yet |
 
-**Added latency, first probe run** (GitHub Actions runner, 5 paired requests
-per path, each a fresh TLS connection, time to first byte):
+Both collectors run on Railway from a pinned image, limited to 0.25 vCPU and
+256 MB each.
 
-| path | direct p50 | through Vantage p50 | added |
-|---|---|---|---|
-| health check | 231 ms | 263 ms | +32 ms |
-| home page | 224 ms | 235 ms | +11 ms |
+For about 15 minutes on 15 Dec, Vantage ran as a reverse proxy in front of the
+work app. In that setup a Vantage outage would take the app down, so I rolled
+it back and moved to the hook design. The two measurements from that window:
+5 paired probe requests per path showed +11 to +32 ms of added time to first
+byte, and moving the app's hostname onto Vantage left it unreachable for
+about 20 seconds.
 
-Five pairs is not a measurement. The probe runs every 15 minutes, and this
-table will be replaced with p50/p95 over days.
+## Failure test: the sites keep serving when Vantage fails
 
-**Switch-over:** moving the app's hostname onto Vantage left it unreachable
-for about 20 seconds. No configuration in the app changed: sign-in redirects,
-the Outlook add-in's URL and download links all still use the same hostname.
+`scripts/failtest.sh` puts a fault proxy in front of the collector and loads
+the app at a constant rate, timing each request from when it was due, so a
+stall can't hide behind a slowed-down load generator. Each phase changes what
+the collector does: killed, refusing connections, accepting and never
+answering, and answering only after 5 seconds. Then it comes back. Everything
+ran locally on my laptop.
+
+**The work app** (the real FastAPI app with its middleware, lifespan and
+Postgres; `/api/health` hits the database). 100 requests a second, 60 s per
+phase:
+
+| collector | requests | errors | p50 | p95 | p99 | counted |
+|---|---|---|---|---|---|---|
+| healthy | 6,000 | 0 | 1.98 ms | 2.91 ms | 7.6 ms | 6,027 |
+| healthy again | 6,000 | 0 | 2.03 ms | 5.48 ms | 860 ms* | 6,000 |
+| process killed | 6,000 | 0 | 2.06 ms | 4.21 ms | 95.6 ms | 0 |
+| connection refused | 6,000 | 0 | 2.18 ms | 3.71 ms | 18.7 ms | 0 |
+| accepts, never answers | 6,000 | 0 | 2.44 ms | 3.59 ms | 6.1 ms | 0 |
+| 5 s per response | 6,000 | 0 | 1.99 ms | 3.10 ms | 11.2 ms | 3,800 |
+| back | 6,000 | 0 | 1.97 ms | 2.86 ms | 11.7 ms | 9,873 |
+
+\*A one-off stall during a healthy phase: laptop noise, not the hook. A
+re-run on the final code (after review fixes, 30 s phases) also had 0 errors
+in every phase, with p95 between 2.2 and 4.6 ms.
+
+**My site** (`next start` with the `proxy.ts` hook). 50 requests a second, 60
+s per phase:
+
+| collector | requests | errors | p50 | p95 | p99 | counted |
+|---|---|---|---|---|---|---|
+| healthy | 3,000 | 0 | 2.66 ms | 3.79 ms | 5.1 ms | 3,019 |
+| healthy again | 3,000 | 0 | 2.54 ms | 3.27 ms | 4.0 ms | 3,000 |
+| process killed | 3,000 | 0 | 3.00 ms | 4.28 ms | 5.2 ms | 0 |
+| connection refused | 3,000 | 0 | 2.95 ms | 4.38 ms | 5.5 ms | 0 |
+| accepts, never answers | 3,000 | 0 | 2.56 ms | 5.28 ms | 12.5 ms | 0 |
+| 5 s per response | 3,000 | 0 | 2.59 ms | 5.51 ms | 23.9 ms | 2,948 |
+| back | 3,000 | 0 | 2.41 ms | 3.89 ms | 10.2 ms | 3,052 |
+
+What this shows, and what it doesn't:
+
+- **Zero errors in every phase, on both.** Not one request failed because the
+  collector was dead, unreachable, hanging or slow.
+- **The work app's latency didn't move.** p95 in the failure phases sat
+  inside the range of the two healthy phases.
+- **The site's p95 rose by 1–2 ms** while the collector hung or was slow
+  (5.3–5.5 ms against 3.3–3.8 ms). The background requests waiting on a dead
+  collector share the site's Node process. On Vercel each request runs in its
+  own function, so this local number doesn't carry over. Whether the hook
+  adds latency on Vercel at all still needs a measurement on a preview
+  deployment.
+- **Counting recovers by itself.** "Back" counts resume within one flush
+  interval. The work app's "back" phase counted more than it sent because
+  events buffered during the slow phase arrived too.
+- **Events during an outage are lost.** The hooks never retry, on purpose. A
+  slow collector still received some batches the app had already given up
+  on, so the app's drop counter overstates the real loss.
 
 ## Local soak (synthetic, for scale)
 

@@ -1,7 +1,9 @@
-# Measures the network hop Vantage adds on the live deployment: paired requests
-# to the site directly and through Vantage, every 15 minutes. Results are in
-# each run's log (lines starting with {"t":). Set the repository variables
-# PROBE_DIRECT and PROBE_THROUGH to turn it on; forks without them skip it.
+# Measures the network hop Vantage adds on the live deployments: paired
+# requests to each origin directly and through Vantage, every 15 minutes.
+# Results are in each run's log (lines starting with {"t":). Configure with the
+# repository variable PROBE_PAIRS, one deployment per line:
+#   label|direct base URL|through-Vantage base URL|path path ...
+# Forks without the variable skip the job.
 name: probe
 
 on:
@@ -14,11 +16,17 @@ permissions:
 
 jobs:
   probe:
-    if: vars.PROBE_DIRECT != ''
+    if: vars.PROBE_PAIRS != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - env:
+          PROBE_PAIRS: ${{ vars.PROBE_PAIRS }}
           PROBE_BYPASS: ${{ secrets.PROBE_BYPASS }}
-        run: scripts/probe.sh "${{ vars.PROBE_DIRECT }}" "${{ vars.PROBE_THROUGH || '-' }}" 5 / /robots.txt
+        run: |
+          while IFS='|' read -r label direct through paths; do
+            [ -z "$label" ] && continue
+            # shellcheck disable=SC2086
+            PROBE_LABEL=$label scripts/probe.sh "$direct" "$through" 5 $paths || true
+          done <<< "$PROBE_PAIRS"

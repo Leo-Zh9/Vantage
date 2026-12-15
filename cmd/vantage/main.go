@@ -55,6 +55,9 @@ func main() {
 	pathIDs := flag.Bool("path-ids", false, "record paths with id-like segments (UUIDs, numbers, tokens) collapsed to :id")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	// Platforms such as Railway mark every stderr line as an error; these are
+	// ordinary status lines.
+	log.SetOutput(os.Stdout)
 	if err := flagsFromEnv(); err != nil {
 		log.Fatal(err)
 	}

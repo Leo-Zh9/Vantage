@@ -16,7 +16,7 @@ one() { # via base path
   local extra=()
   [ "$1" = direct ] && [ -n "${PROBE_BYPASS:-}" ] && extra=(-H "x-vercel-protection-bypass: $PROBE_BYPASS")
   curl -s -o /dev/null -A "$ua" -H 'Cache-Control: no-cache' ${extra[@]+"${extra[@]}"} \
-    -w "{\"t\":$(date +%s),\"via\":\"$1\",\"path\":\"$3\",\"code\":%{http_code},\"connect\":%{time_connect},\"tls\":%{time_appconnect},\"ttfb\":%{time_starttransfer},\"total\":%{time_total}}\n" \
+    -w "{\"t\":$(date +%s),\"target\":\"${PROBE_LABEL:-}\",\"via\":\"$1\",\"path\":\"$3\",\"code\":%{http_code},\"connect\":%{time_connect},\"tls\":%{time_appconnect},\"ttfb\":%{time_starttransfer},\"total\":%{time_total}}\n" \
     "$2$3" || echo "{\"t\":$(date +%s),\"via\":\"$1\",\"path\":\"$3\",\"code\":0}"
 }
 for ((r = 0; r < rounds; r++)); do

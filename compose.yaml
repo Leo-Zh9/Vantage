@@ -8,9 +8,12 @@
 # and drop the site service.
 services:
   site:
-    image: nginx:1.27-alpine
-    volumes:
-      - ./examples/site:/usr/share/nginx/html:ro
+    build:
+      context: ./examples/site
+      dockerfile_inline: |
+        FROM nginx:1.27-alpine
+        COPY . /usr/share/nginx/html/
+    image: vantage-demo-site:local
 
   vantage:
     build: .

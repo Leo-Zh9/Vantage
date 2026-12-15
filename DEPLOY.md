@@ -1,132 +1,106 @@
-# Deploying Vantage in front of www.leo-zhang.com
+# Deploying Vantage
 
-Vantage runs on Fly.io and sits between visitors and the site's Vercel
-deployment. Visitors keep typing `leo-zhang.com`; only one DNS record changes.
+Vantage is configured entirely through `VANTAGE_*` variables (each flag
+`-some-flag` is also `VANTAGE_SOME_FLAG`), so any platform that runs a
+container works. These notes cover Railway, which is where mine runs, in two
+setups:
 
-```
-before:  visitor ──▶ Vercel (www.leo-zhang.com)
-after:   visitor ──▶ Fly.io: Vantage (Toronto) ──▶ Vercel (<project>.vercel.app)
-```
+1. in front of a site hosted elsewhere (my personal site on Vercel), and
+2. in front of an app that already runs on Railway.
 
-`leo-zhang.com` (the apex) redirects to `www.leo-zhang.com` on Vercel. The
-apex stays on Vercel. Only `www` moves, and the apex redirect keeps sending
-people to it.
-
-The same steps work for any site whose origin has a public URL: skip step 1's
-protection bypass if your origin isn't protected, and use your own DNS host
-in steps 4 and 5.
+Pin the image to a commit (`ghcr.io/leo-zh9/vantage:sha-<short>`), not
+`:latest`, so a redeploy never picks up code you haven't looked at.
 
 ## What it costs and what can go wrong
 
-- **Cost:** Fly's Free plan includes $5 of usage a month and needs a card. One
-  always-on `shared-cpu-1x` machine with 256 MB and no volume costs less than
-  that, so the bill is $0. Past $5, Fly moves the account to pay-as-you-go
-  rather than shutting it down. Check fly.io/pricing.
-- **Latency:** every visit takes one more hop (visitor → Toronto → Vercel's
-  edge). The measured cost is in [RESULTS.md](RESULTS.md).
-- **Availability:** if Vantage is down, `www` is down. Fly restarts it on a
-  failed health check. Deploys are blue-green: the new machine has to pass
-  its health check before the old one stops. Rollback is one DNS record.
-- **Vercel sees Vantage, not the visitor.** Vercel's own analytics, geo
-  headers and bot protection all see Fly's address. The bypass header also
-  skips Vercel's firewall rules for these requests. Vantage's own
-  `-ratelimit` is on for that reason.
-- **Host header:** Vercel gets the request for `<project>.vercel.app`, with
-  the original host in `X-Forwarded-Host`. A static or ordinary Next.js site
-  doesn't care. If the site builds absolute URLs from the request host (for
-  example OG image URLs), check them after the switch.
+- **Cost:** one small container. Vantage idles at a few tens of MB of RAM and
+  almost no CPU; on Railway's usage pricing that is well under a dollar a
+  month, plus egress for the traffic it relays.
+- **Latency:** every request takes one more hop. The measured cost is in
+  [RESULTS.md](RESULTS.md).
+- **Availability:** if Vantage is down, the site behind it is down. Railway
+  restarts it on a failed health check (`/_vantage/healthz`). Rollback is
+  always one DNS record or one domain move, written down below.
+- **The origin sees Vantage, not the visitor.** Its own analytics, geo and bot
+  rules see Railway's address. Vantage passes `X-Forwarded-For`,
+  `X-Forwarded-Host` and `X-Forwarded-Proto`.
+- **Redirects:** the origin gets its own hostname in `Host`. Vantage rewrites
+  any redirect that points at the origin's hostname back to the hostname the
+  visitor used.
 
-## 1. Let Vantage reach the Vercel origin
+## Variables
 
-The project's `*.vercel.app` URLs sit behind Vercel Deployment Protection,
-so a plain request gets a 302 to a Vercel login. Vantage sends Vercel's
-bypass header on every origin request instead:
+| Variable | Example | Notes |
+|---|---|---|
+| `VANTAGE_BACKEND` | `https://origin.example.com` | required |
+| `VANTAGE_LISTEN` | `:8080` | point the Railway domain at this port |
+| `VANTAGE_IP_HEADER` | `X-Real-IP` | Railway's edge sets it; don't use a header clients can set themselves |
+| `VANTAGE_SITE`, `VANTAGE_TZ` | `www.leo-zhang.com`, `America/Toronto` | report title, where days start |
+| `VANTAGE_RATELIMIT` | `300` | per IP per 10 s; leave unset in front of APIs that shared IPs call (webhooks) |
+| `VANTAGE_EXACT` | `true` | exact counts beside the sketches, for comparison; capped at 500K entries |
+| `VANTAGE_LIVE` | `true` | public live page at `/_vantage/live`, totals only |
+| `VANTAGE_PATH_IDS` | `true` | record id-like path segments as `:id` |
+| `VANTAGE_PATH_COLLAPSE` | `/api/links/` | record everything after these prefixes as `:rest` |
+| `VANTAGE_STATS_EVERY` | `5m` | log a `vantage-stats` JSON line (memory, CPU, sketch vs exact) |
+| `VANTAGE_REPORT_PATH` + `VANTAGE_REPORT_PASSWORD` | `/_vantage/report` | Markdown report behind Basic auth |
+| `VANTAGE_UPSTREAM_HEADER` + `VANTAGE_UPSTREAM_HEADER_VALUE` | `x-vercel-protection-bypass` | a header sent to the origin on every request |
 
-1. Vercel → the `personal-website` project → **Settings → Deployment
-   Protection → Protection Bypass for Automation** → **Add Secret**. Copy it.
-2. Note the project's production domain from **Settings → Domains**, the one
-   ending in `.vercel.app`.
+## 1. In front of a site on Vercel
 
-Check that it works (prints `200`):
+The site's `*.vercel.app` URLs sit behind Vercel Deployment Protection (a
+302 to a Vercel login), so Vantage sends Vercel's bypass header instead:
 
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' -H "x-vercel-protection-bypass: <secret>" https://<project>.vercel.app/
-```
+1. Vercel → the project → **Settings → Deployment Protection → Protection
+   Bypass for Automation → Add Secret**. Copy it.
+2. Railway → new service → **Docker image** `ghcr.io/leo-zh9/vantage:sha-<short>`.
+   Set the variables above, with `VANTAGE_BACKEND` = the project's production
+   `.vercel.app` domain, `VANTAGE_UPSTREAM_HEADER=x-vercel-protection-bypass`
+   and `VANTAGE_UPSTREAM_HEADER_VALUE` = the secret.
+3. **Settings → Networking → Generate Domain** (port 8080). Check through it:
+   `curl -sI https://<service>.up.railway.app | head -1` gives 200, and
+   `/_vantage/live` loads.
+4. **Settings → Networking → Custom Domain** `www.example.com`. Railway shows
+   a CNAME and a TXT record. In Vercel → **Domains → example.com → DNS
+   Records**, add the TXT first (no effect on traffic), then the CNAME `www`
+   → the value Railway shows, TTL 60.
+5. Leave `www` on the Vercel project. The apex's **Redirect to** setting can
+   only target a domain that is on the project, so removing `www` would break
+   the bare domain. The DNS record decides where `www` goes.
 
-## 2. Deploy to Fly
+Check: `curl -sI https://www.example.com | grep -i x-railway` shows the
+request went through Railway, and `curl -sI https://example.com` still
+redirects to `www`.
 
-```bash
-brew install flyctl
-fly auth login
-```
+**Rollback:** delete the `www` CNAME in Vercel. With a 60 s TTL, traffic goes
+straight back to Vercel, because `www` never left the project.
 
-Edit `fly.toml`: set `app` to a unique name, and replace
-`REPLACE-WITH-YOUR-PROJECT.vercel.app` with the origin from step 1. Then:
+## 2. In front of an app already on Railway
 
-```bash
-fly launch --no-deploy --copy-config --name <app-name>
-fly secrets set VANTAGE_UPSTREAM_HEADER_VALUE='<secret from step 1>'
-fly secrets set VANTAGE_REPORT_PASSWORD="$(openssl rand -base64 24)"   # save this password
-fly deploy
-```
+If the app's users reach it at a Railway hostname
+(`app-production-xxxx.up.railway.app`), and that hostname is baked into OAuth
+redirect URIs, webhooks or a client manifest, move the hostname to Vantage
+rather than changing the app's URL anywhere:
 
-`fly deploy` pulls the public image `ghcr.io/leo-zh9/vantage:latest`.
+1. Deploy Vantage as a separate service (`VANTAGE_BACKEND` = the app's current
+   hostname) with its own generated domain, and test through that domain:
+   health check, sign-in page, a redirect such as `/portal` → `/portal/`.
+2. Give the app a second domain, `app-origin-xxxx.up.railway.app`, and point
+   `VANTAGE_BACKEND` at it. (If the platform allows only one, set
+   `VANTAGE_BACKEND` to the origin name you are about to create and deploy
+   first, then rename the app's domain to it.)
+3. Remove the original hostname from the app and add the same hostname to the
+   Vantage service, one straight after the other.
 
-Test it before touching DNS. The site should load through Fly:
+**Rollback:** remove the hostname from Vantage and add it back to the app.
 
-```bash
-curl -sI https://<app-name>.fly.dev | head -1                  # 200 from the site
-curl -s  https://<app-name>.fly.dev/_vantage/healthz           # ok
-open https://<app-name>.fly.dev/_vantage/live                  # live page
-```
+For an app that handles private data, also set `VANTAGE_PATH_IDS=true` and
+`VANTAGE_PATH_COLLAPSE` for any route whose tail is a token or a name, leave
+`VANTAGE_LIVE` off, and don't set a rate limit if webhooks or link fetches
+arrive from shared IPs. Vantage never records bodies, cookies, auth headers
+or query strings.
 
-## 3. Get the certificate before moving traffic
+## Other hosts
 
-```bash
-fly certs add www.leo-zhang.com
-fly certs setup www.leo-zhang.com
-```
-
-The second command prints a DNS validation record, a CNAME for
-`_acme-challenge.www.leo-zhang.com`. Add it in Vercel: **Domains →
-leo-zhang.com → DNS Records**. This record doesn't affect traffic. Wait until
-`fly certs check www.leo-zhang.com` reports the certificate as issued. Fly
-then holds a valid certificate before any traffic arrives, so the switch
-causes no HTTPS errors.
-
-## 4. Switch www to Fly
-
-In the same DNS Records page, add:
-
-| Name | Type | Value | TTL |
-|---|---|---|---|
-| `www` | `CNAME` | `<app-name>.fly.dev` | 60 |
-
-Leave `www.leo-zhang.com` on the Vercel project. The apex's **Redirect to**
-setting can only target a domain that is on the project, so removing `www`
-would break `leo-zhang.com`. The DNS record decides where `www` goes, and
-Vercel may show `www` as misconfigured; that warning is expected.
-
-Verify:
-
-```bash
-dig +short www.leo-zhang.com                                     # a fly.dev name / Fly IPs
-curl -sI https://www.leo-zhang.com | grep -i fly-request-id     # present = through Vantage
-curl -sI https://leo-zhang.com | grep -i location               # still https://www.leo-zhang.com/
-```
-
-## 5. Read the numbers
-
-- **Live page (public, totals only):** `https://www.leo-zhang.com/_vantage/live`
-- **Markdown report:** `https://www.leo-zhang.com/_vantage/report`, with the
-  password from step 2 (any username).
-- **Full dashboard:** `fly proxy 9090:9090`, then open `http://localhost:9090`.
-- **Process and accuracy samples:** every 5 minutes Vantage logs a
-  `vantage-stats {json}` line: memory, CPU seconds, requests, sketch against
-  exact. `fly logs | grep vantage-stats`.
-
-## Rollback
-
-Delete the `www` CNAME record in Vercel DNS. With a 60 s TTL, traffic goes
-straight back to Vercel within minutes, because `www` never left the project.
-The Fly app can stay or be destroyed with `fly apps destroy <app-name>`.
+Anything that runs a container and gives it a public HTTPS hostname works:
+Fly.io, Render, a VPS with Caddy in front. `compose.yaml` shows the same
+configuration with flags.

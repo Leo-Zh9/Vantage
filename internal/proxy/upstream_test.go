@@ -113,3 +113,29 @@ func TestRedirectToOriginHostIsPointedBackAtPublicHost(t *testing.T) {
 		t.Errorf("a redirect to another host was changed: %q", got)
 	}
 }
+
+func TestForwardedProtoKeptOnlyBehindTrustedEdge(t *testing.T) {
+	var got string
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Forwarded-Proto")
+	}))
+	defer origin.Close()
+	target, _ := url.Parse(origin.URL)
+	for _, c := range []struct {
+		opts []Option
+		want string
+	}{{nil, "http"}, {[]Option{WithIPHeader("X-Real-IP")}, "https"}} {
+		front := httptest.NewServer(New(target, &capture{}, c.opts...))
+		req, _ := http.NewRequest(http.MethodGet, front.URL+"/", nil)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		front.Close()
+		if got != c.want {
+			t.Errorf("trusted edge=%v: origin saw X-Forwarded-Proto %q, want %q", c.opts != nil, got, c.want)
+		}
+	}
+}

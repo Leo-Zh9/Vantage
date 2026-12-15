@@ -126,12 +126,7 @@ func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 	transport.IdleConnTimeout = 90 * time.Second
 
 	rp := &httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(target)
-			pr.Out.Host = target.Host
-			pr.SetXForwarded()
-		},
+		Transport: transport, // Rewrite is set below, once the options are known
 		// The origin sees its own host, so redirects it builds from the Host
 		// header point at the origin. Point them back at the host the client
 		// used, or the browser leaves the proxy (and its cookies) behind.
@@ -147,11 +142,16 @@ func New(target *url.URL, obs Observer, opts ...Option) *Proxy {
 	for _, opt := range opts {
 		opt(p)
 	}
-	if p.upHeader != "" {
-		rp.Rewrite = func(pr *httputil.ProxyRequest) {
-			pr.SetURL(target)
-			pr.Out.Host = target.Host
-			pr.SetXForwarded()
+	rp.Rewrite = func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target)
+		pr.Out.Host = target.Host
+		pr.SetXForwarded()
+		// Behind a trusted edge that terminated TLS, the client spoke https
+		// even though Vantage received plain http.
+		if p.ipHeader != "" && strings.EqualFold(pr.In.Header.Get("X-Forwarded-Proto"), "https") {
+			pr.Out.Header.Set("X-Forwarded-Proto", "https")
+		}
+		if p.upHeader != "" {
 			pr.Out.Header.Del(p.upHeader)
 			pr.Out.Header.Set(p.upHeader, p.upValue)
 		}

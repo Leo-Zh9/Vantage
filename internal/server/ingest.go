@@ -45,7 +45,9 @@ func Ingest(obs interface{ Observe(analytics.Event) }, token string, normalize f
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+		// An empty token means a private-network collector (-ingest-private):
+		// the network is the boundary, and any Authorization header is ignored.
+		if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

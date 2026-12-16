@@ -66,6 +66,13 @@ The hook on the site must never make a request wait:
   per IP. Set `VANTAGE_PUBLIC_PATHS` (for example `/,/blog/*`) so made-up
   paths can't appear on the public live page.
 
+- **On a private network** (for example a Railway service with no public
+  domain, next to the app in the same project): set
+  `VANTAGE_INGEST_PRIVATE=true` and leave `VANTAGE_INGEST_TOKEN` unset. Only
+  services on that network can reach the collector, so there's no secret to
+  share; the app points at `http://<service>.railway.internal:8080`. Never
+  give that service a public domain.
+
 **What you lose when Vantage is down:** the events for that time. The hooks
 don't retry, on purpose. A queue that fills up drops its oldest events. The
 stats lag the traffic by up to one flush interval (2 s in the Python hook).

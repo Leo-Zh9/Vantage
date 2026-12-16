@@ -71,3 +71,15 @@ func TestCollectorModeServesNothingElse(t *testing.T) {
 		t.Errorf("status %d, events %d; want 404 and nothing recorded", resp.StatusCode, len(s.events))
 	}
 }
+
+func TestIngestWithoutTokenOnlyWhenEmpty(t *testing.T) {
+	s := &sink{}
+	h := Ingest(s, "", func(p string) string { return p })
+	req := httptest.NewRequest(http.MethodPost, IngestPath, strings.NewReader(`[{"path":"/a"}]`))
+	req.Header.Set("Authorization", "Bearer anything")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || len(s.events) != 1 {
+		t.Errorf("private collector: %d, %d events", rec.Code, len(s.events))
+	}
+}

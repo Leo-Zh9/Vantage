@@ -41,6 +41,7 @@ func main() {
 	admin := flag.String("admin", ":9090", "control-plane address for the dashboard, /api/stats, /metrics and /report.md")
 	backend := flag.String("backend", "", "origin URL to proxy to, e.g. http://localhost:8000 (required unless -ingest)")
 	ingest := flag.Bool("ingest", false, "accept copies of request metadata from apps at POST /_vantage/ingest (Bearer $"+ingestTokenEnv+"); with no -backend, Vantage is only a collector and never in a request path")
+	ingestPrivate := flag.Bool("ingest-private", false, "accept -ingest without a token; only for a collector reachable solely on a private network (no public address)")
 	beacon := flag.Bool("beacon", false, "accept page-view beacons from browsers at POST /_vantage/hit, only from -site-hosts pages")
 	publicPaths := flag.String("public-paths", "", "comma-separated pages the live page may list (exact, or prefix ending in *); empty lists any 2xx page")
 	siteHosts := flag.String("site-hosts", "", "comma-separated hostnames the live page may show request counts for")
@@ -134,8 +135,11 @@ func main() {
 	var px *proxy.Proxy // set below; the ingest handler borrows its path rules
 	if *ingest {
 		tok := os.Getenv(ingestTokenEnv)
-		if len(tok) < 16 {
-			log.Fatalf("-ingest needs $%s of at least 16 characters", ingestTokenEnv)
+		switch {
+		case tok == "" && *ingestPrivate:
+			log.Printf("ingest: no token (-ingest-private); keep this service off any public address")
+		case len(tok) < 16:
+			log.Fatalf("-ingest needs $%s of at least 16 characters, or -ingest-private on a private network", ingestTokenEnv)
 		}
 		proxyOpts = append(proxyOpts, proxy.WithInternal(server.IngestPath,
 			server.Ingest(engine, tok, func(p string) string { return px.RecordedPath(p) })))

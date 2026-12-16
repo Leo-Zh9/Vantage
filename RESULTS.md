@@ -12,11 +12,14 @@ The failure test below shows that.
 
 | Deployment | State |
 |---|---|
-| a work app I help build (not public yet; testers only) | the hook is in review as a pull request; it's off until a collector URL and token are set |
-| www.leo-zhang.com | an in-page beacon (`navigator.sendBeacon` after the page loads); the collector is live, the site change waits on my go to deploy |
+| a work app I help build (not public yet; testers only) | **live since 16 Dec, 03:26 UTC**: a middleware hook in the app sends events to a collector on the project's private network, with no public address and no token |
+| www.leo-zhang.com | **live since 16 Dec, ~03:25 UTC**: an in-page beacon (`navigator.sendBeacon` after the page loads) to a collector on Railway |
 
 Both collectors run on Railway from a pinned image, limited to 0.25 vCPU and
-256 MB each.
+256 MB each. First check after going live: the work app's collector counted
+every request I sent (6 requests, 3 routes, 1 visitor; sketch and exact
+agree) at 7.6 MB resident memory, and the site's collector counted my visit
+to www.leo-zhang.com as one page view.
 
 For about 15 minutes on 15 Dec, Vantage ran as a reverse proxy in front of the
 work app. In that setup a Vantage outage would take the app down, so I rolled

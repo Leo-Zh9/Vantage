@@ -50,6 +50,22 @@ The hook on the site must never make a request wait:
   and returns `NextResponse.next()` at once, with the whole body in
   `try/catch`. Its `matcher` should list only the site's real pages.
 
+- **Any static site, no server code at all:** run Vantage with
+  `VANTAGE_BEACON=true` and `VANTAGE_SITE_HOSTS=www.example.com`, and add
+  one line to the pages:
+
+  ```html
+  <script>navigator.sendBeacon("https://<vantage>/_vantage/hit",
+    JSON.stringify({p: location.pathname, r: document.referrer}))</script>
+  ```
+
+  The browser sends it after the page loads and never waits for it, so the
+  page can't be slowed or broken. The cost: it needs JavaScript, so bots and
+  scanners aren't counted, and some blockers may drop it. Beacons need no
+  token, so they're limited to pages on `VANTAGE_SITE_HOSTS` and 30 a minute
+  per IP. Set `VANTAGE_PUBLIC_PATHS` (for example `/,/blog/*`) so made-up
+  paths can't appear on the public live page.
+
 **What you lose when Vantage is down:** the events for that time. The hooks
 don't retry, on purpose. A queue that fills up drops its oldest events. The
 stats lag the traffic by up to one flush interval (2 s in the Python hook).

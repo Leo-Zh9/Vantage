@@ -41,6 +41,8 @@ func main() {
 	admin := flag.String("admin", ":9090", "control-plane address for the dashboard, /api/stats, /metrics and /report.md")
 	backend := flag.String("backend", "", "origin URL to proxy to, e.g. http://localhost:8000 (required unless -ingest)")
 	ingest := flag.Bool("ingest", false, "accept copies of request metadata from apps at POST /_vantage/ingest (Bearer $"+ingestTokenEnv+"); with no -backend, Vantage is only a collector and never in a request path")
+	beacon := flag.Bool("beacon", false, "accept page-view beacons from browsers at POST /_vantage/hit, only from -site-hosts pages")
+	publicPaths := flag.String("public-paths", "", "comma-separated pages the live page may list (exact, or prefix ending in *); empty lists any 2xx page")
 	siteHosts := flag.String("site-hosts", "", "comma-separated hostnames the live page may show request counts for")
 	buffer := flag.Int("buffer", 4096, "analytics event buffer size; events are dropped when full")
 	rateLimit := flag.Int("ratelimit", 0, "max requests per client IP within -ratewindow before returning 429; 0 disables")
@@ -139,12 +141,20 @@ func main() {
 			server.Ingest(engine, tok, func(p string) string { return px.RecordedPath(p) })))
 		log.Printf("ingest: POST %s", server.IngestPath)
 	}
+	if *beacon {
+		if *siteHosts == "" {
+			log.Fatal("-beacon needs -site-hosts: the pages allowed to send beacons")
+		}
+		proxyOpts = append(proxyOpts, proxy.WithInternal(server.HitPath,
+			server.Hit(engine, splitList(*siteHosts), func(p string) string { return px.RecordedPath(p) })))
+		log.Printf("beacons: POST %s from %s", server.HitPath, *siteHosts)
+	}
 	var sandbox *analytics.Sandbox
 	if *live {
 		sandbox = analytics.NewSandbox(5*time.Second, 20, uint64(time.Now().UnixNano()))
 		proxyOpts = append(proxyOpts,
 			proxy.WithCountedPage(server.LivePath, server.LivePage()),
-			proxy.WithInternal(server.LiveJSONPath, server.LiveJSON(engine, sandbox, server.LiveOptions{Site: *site, Hosts: splitList(*siteHosts), Collector: target == nil})),
+			proxy.WithInternal(server.LiveJSONPath, server.LiveJSON(engine, sandbox, server.LiveOptions{Site: *site, Hosts: splitList(*siteHosts), Collector: target == nil, PublicPaths: splitList(*publicPaths)})),
 			proxy.WithInternal(server.LiveBurstPath, server.LiveBurst(sandbox)),
 		)
 		log.Printf("live page: %s", server.LivePath)

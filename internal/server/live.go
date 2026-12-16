@@ -77,6 +77,22 @@ type LiveOptions struct {
 	Site      string
 	Hosts     []string // hostnames whose request counts may be shown
 	Collector bool     // events arrive from the site's hook, not through a proxy
+	// PublicPaths, when set, are the only pages the public list may show:
+	// exact paths, or prefixes ending in "*". Beacons can't prove a page
+	// exists, so this keeps made-up paths off the page.
+	PublicPaths []string
+}
+
+func publicPath(path string, allow []string) bool {
+	if len(allow) == 0 {
+		return true
+	}
+	for _, a := range allow {
+		if p, ok := strings.CutSuffix(a, "*"); ok && strings.HasPrefix(path, p) || a == path {
+			return true
+		}
+	}
+	return false
 }
 
 func LiveJSON(s Snapshotter, sb *analytics.Sandbox, o LiveOptions) http.Handler {
@@ -128,6 +144,13 @@ func buildLive(snap analytics.Snapshot, sb *analytics.Sandbox, o LiveOptions) Li
 			}
 		}
 	}
+	pages := v.TopPages[:0:0]
+	for _, p := range v.TopPages {
+		if publicPath(p.Key, o.PublicPaths) {
+			pages = append(pages, p)
+		}
+	}
+	v.TopPages = pages
 	if v.TopPages == nil {
 		v.TopPages = []analytics.PageDiff{}
 	}

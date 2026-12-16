@@ -88,7 +88,9 @@ visitors locally. Never use it on a server clients can reach directly.
 | `-stats-every` | `0` (off) | log a `vantage-stats` JSON line (memory, CPU, sketch vs exact) this often |
 | `-path-ids` | off | record paths with id-like segments (UUIDs, numbers, tokens, anything with `@`) as `:id` |
 | `-ingest` | off | accept events at `POST /_vantage/ingest` (Bearer `$VANTAGE_INGEST_TOKEN`); with no `-backend` Vantage is only a collector |
-| `-site-hosts` | empty | hostnames the live page may show counts for |
+| `-site-hosts` | empty | the site's hostnames: shown on the live page, and the only pages allowed to send beacons |
+| `-beacon` | off | accept page-view beacons from browsers at `POST /_vantage/hit` (no token; 30 a minute per IP) |
+| `-public-paths` | empty | pages the live page may list (exact, or a prefix ending in `*`) |
 | `-path-collapse` | empty | comma-separated prefixes whose tail is recorded as `:rest`, for routes that carry a credential or a name |
 
 Every flag can also come from the environment as `VANTAGE_<NAME>` (`-ip-header` →

@@ -13,7 +13,7 @@ The failure test below shows that.
 | Deployment | State |
 |---|---|
 | a work app I help build (not public yet; testers only) | the hook is in review as a pull request; it's off until a collector URL and token are set |
-| www.leo-zhang.com | the hook (Next.js `proxy.ts`) is built and tested locally; it isn't deployed yet |
+| www.leo-zhang.com | an in-page beacon (`navigator.sendBeacon` after the page loads); the collector is live, the site change waits on my go to deploy |
 
 Both collectors run on Railway from a pinned image, limited to 0.25 vCPU and
 256 MB each.
@@ -52,8 +52,9 @@ phase:
 re-run on the final code (after review fixes, 30 s phases) also had 0 errors
 in every phase, with p95 between 2.2 and 4.6 ms.
 
-**My site** (`next start` with the `proxy.ts` hook). 50 requests a second, 60
-s per phase:
+**My site, first design** (`next start` with a server-side `proxy.ts` hook,
+which I've since replaced with a browser beacon; see below). 50 requests a
+second, 60 s per phase:
 
 | collector | requests | errors | p50 | p95 | p99 | counted |
 |---|---|---|---|---|---|---|
@@ -77,6 +78,12 @@ What this shows, and what it doesn't:
   own function, so this local number doesn't carry over. Whether the hook
   adds latency on Vercel at all still needs a measurement on a preview
   deployment.
+- **The site now uses a browser beacon instead**, because on Vercel
+  `proxy.ts` would run as a function in front of otherwise static pages. The
+  beacon is sent after the page has loaded and is never waited on. With the
+  collector killed, the page still loaded completely, in 29 ms locally; the
+  only trace was a refused request in the console. The catch: browsers
+  without JavaScript and most bots aren't counted.
 - **Counting recovers by itself.** "Back" counts resume within one flush
   interval. The work app's "back" phase counted more than it sent because
   events buffered during the slow phase arrived too.

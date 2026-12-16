@@ -82,8 +82,8 @@ func main() {
 			log.Fatalf("invalid -backend %q: expected an absolute URL like http://host:port", *backend)
 		}
 		target = t
-	case !*ingest:
-		log.Fatal("missing -backend URL (e.g. -backend http://localhost:8000), or -ingest to run as a collector")
+	case !*ingest && !*beacon:
+		log.Fatal("missing -backend URL (e.g. -backend http://localhost:8000), or -ingest/-beacon to run as a collector")
 	}
 	loc, err := time.LoadLocation(*tz)
 	if err != nil {
